@@ -10,7 +10,7 @@ import { pip, GEAR } from "./mascot.js";
 // Demo mode: a page can set window.BQ_DEMO = {deck} before loading this script.
 // Cards come from that deck, nothing is sent anywhere, and progress stays in this browser.
 const DEMO = window.BQ_DEMO || null;
-const APP_VERSION = "1.9";      // shown in Settings, and in the details she can copy when asking for help
+const APP_VERSION = "1.10";      // shown in Settings, and in the details she can copy when asking for help
 // Deep copy that also works on phones a few years old.
 const clone = (o) => (typeof structuredClone === "function" ? structuredClone(o) : JSON.parse(JSON.stringify(o)));
 const KEY = DEMO ? "blogquest.demo" : "blogquest.v1";
@@ -334,8 +334,25 @@ function b64(str) {
 }
 async function ghError(res) {
   if (res.status === 401) return "GitHub didn't accept the access key. Check Settings.";
-  if (res.status === 403 || res.status === 404) return "Can't reach the repo with this key. Check the repo name and key permissions.";
+  if (res.status === 403 || res.status === 404) return "This key isn't allowed to open your cards. Its settings on GitHub need checking.";
   return `GitHub error ${res.status}`;
+}
+// The message she can send to whoever made her key. It names the exact settings to check and holds nothing private.
+function keyFixNote() {
+  const repo = S.settings.repo.split("/").pop();
+  return `Blog Quest can't open its cards with the key you sent. The key itself is fine; its settings need a change. On GitHub open Settings > Developer settings > Personal access tokens > Fine-grained tokens, click the Blog Quest key, and check: (1) Repository access is "Only select repositories" with "${repo}" ticked. (2) Under Repository permissions, "Contents" is added and set to "Read and write". Save, and I'll paste the same key again. Link: https://github.com/settings/personal-access-tokens`;
+}
+let connectProblem = "";      // "auth" | "access" | "offline" | "other": why the last attempt to connect failed, shown on the connect screen
+function connectHelp() {
+  if (!connectProblem) return "";
+  const body = {
+    auth: `<b>⚠️ GitHub didn't recognise that key</b><p>It may not have been copied whole (it starts with <code>github_pat_</code> and is very long), or it may have expired. Copy it again from the message and tap Paste. If it still fails, ask for a new key.</p>`,
+    access: `<b>⚠️ The key is genuine, but it isn't allowed to open your cards</b><p>This is a setting on the key, not something you did. Send this note to whoever made it, then paste the same key again once they've fixed it.</p>
+      <p class="keyfix">${esc(keyFixNote())}</p><button class="btn ghost sm" data-act="copy-keyfix">Copy the note</button>`,
+    offline: `<b>⚠️ I couldn't reach GitHub</b><p>Check that this phone is online, then tap Paste again.</p>`,
+    other: `<b>⚠️ GitHub didn't answer properly</b><p>That is usually temporary. Wait a minute and tap Paste again.</p>`,
+  }[connectProblem];
+  return `<div class="alert" role="alert">${body}</div>`;
 }
 // An Error that remembers what kind of failure it was, so the home screen can explain it.
 async function ghFail(res) {
@@ -843,11 +860,12 @@ function homeView() {
   if (!S.settings.token) return `${topbar()}<h1 class="sr-only">Blog Quest</h1>
     <div class="hero">${pipG("happy", 104)}<div class="bubble">Hi! I'm Pip 👋 I hunt for things on the blog that might be out of date. Let's get connected!</div></div>
     ${!standalone ? `<div class="tip">📲 <b>Do this first:</b> add Blog Quest to your home screen, then open it from there and connect. (iPhone: Share → <i>Add to Home Screen</i>. Android: ⋮ → <i>Install app</i>.) The home-screen app keeps its own storage, so connecting in the browser won't carry over.</div>` : ""}
+    ${connectHelp()}
     <div class="card">
       <b>Step 1 · Connect</b>
       <p class="small muted" style="margin:6px 0 12px">Copy the access key you were sent, then tap Paste.</p>
       <button class="btn teal" data-act="paste-key">📋 Paste key</button>
-      <details class="extra"><summary>Or type it in</summary>
+      <details class="extra" ${connectProblem ? "open" : ""}><summary>Or type it in</summary>
         <input type="password" id="token" autocomplete="off" placeholder="github_pat_…">
         <button class="btn ghost" data-act="save-key" style="margin-top:10px">Connect</button>
       </details>
@@ -855,7 +873,7 @@ function homeView() {
   const err = S.syncError, stuck = err && (err.kind !== "other" || Date.now() - new Date(err.at).getTime() > 24 * 3600 * 1000);
   const banner = !stuck ? "" : `<div class="alert" role="alert"><b>⚠️ ${err.kind === "other" ? "I haven't been able to sync for a while" : "I can't reach your cards"}</b>
       <p>${err.kind === "auth" ? "The access key has stopped working. It may have expired. Ask for a new one, then paste it in Settings → Connection."
-        : err.kind === "access" ? "The access key can't open the cards any more. Ask for it to be checked, then paste the new one in Settings → Connection."
+        : err.kind === "access" ? "The access key can't open the cards any more. Its settings on GitHub need checking (it must be allowed to read and write the cards). Ask whoever made it, then paste the key again in Settings → Connection."
         : "Your answers are safe on this phone and will upload when the connection works again."}</p>
       <button class="btn ghost sm" data-nav="settings">Open Settings</button></div>`;
   if (!allCards().length && navigator.onLine && !err && (syncing || !S.lastSync)) return `${topbar()}<h1 class="sr-only">Blog Quest</h1>
@@ -1427,6 +1445,11 @@ function act(a) {
       try { navigator.clipboard.writeText(text).then(() => toast("List copied — paste it into Notes or an email"), fallback); } catch (e) { fallback(); }
       break;
     }
+    case "copy-keyfix": {
+      const note = keyFixNote();
+      try { navigator.clipboard.writeText(note).then(() => toast("Copied. Paste it into a message."), () => toast("Press and hold the note to copy it")); } catch (e) { toast("Press and hold the note to copy it"); }
+      break;
+    }
     case "copy-help": {
       // Nothing private: no key, no answers. Just what someone helping would need to know.
       const text = [`Blog Quest ${APP_VERSION}`, `Last sync: ${S.lastSync || "never"}`, `Last problem: ${S.syncError ? `${S.syncError.kind}: ${S.syncError.msg} (since ${S.syncError.at})` : "none"}`,
@@ -1543,9 +1566,13 @@ async function connectWith(key) {
   const res = await gh("").catch(() => null);
   if (!res || !res.ok) {
     S.settings.token = ""; save();
-    toast(res ? await ghError(res) : "Can't reach GitHub — are you online?");
+    // Say what went wrong on the screen itself, where it stays put; a passing message is too easy to miss.
+    connectProblem = !res ? "offline" : res.status === 401 ? "auth" : res.status === 403 || res.status === 404 ? "access" : "other";
+    toast(res ? await ghError(res) : "Can't reach GitHub. Are you online?");
+    if (view.name === "home") render();
     return;
   }
+  connectProblem = "";
   toast("Connected! Pulling your cards…");
   if (!S.seenIntro) view = { name: "intro", step: 0 };     // the walkthrough comes after connecting, while her cards load
   render(); sync({ quiet: true });

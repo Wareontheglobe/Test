@@ -411,12 +411,30 @@ test("a wrong key is refused at setup", async (S) => {
   assert.ok(await page.$("[data-act=paste-key]"), "welcome screen asks for the key");
   await page.click("details.extra summary"); await page.fill("#token", "github_pat_WRONG"); await page.click("[data-act=save-key]"); await page.waitForTimeout(700);
   assert.strictEqual((await state()).settings.token, "");
+  assert.match(await text(page, ".alert"), /GitHub didn't recognise that key.*Copy it again/, "the reason stays on the screen");
   await page.fill("#token", GOOD_KEY); await page.click("[data-act=save-key]"); await page.waitForTimeout(1200);
   assert.strictEqual(await text(page, ".intro h1"), "Hi, I'm Pip!", "the walkthrough comes after connecting, not before");
   await page.click(".intro .skip"); await page.waitForTimeout(300);
   assert.ok(await page.$("[data-act=start]"));
   await page.reload(); await page.waitForTimeout(600);
   assert.ok(await page.$("[data-act=start]") && !(await page.$(".intro")), "and only once");
+});
+
+test("a key that can't open the repo gets a plain explanation and a note to forward", async (S) => {
+  const repo = newRepo(); repo.status = 404;
+  const { page, state } = await S.open({ key: "", repo });
+  await page.click("details.extra summary"); await page.fill("#token", GOOD_KEY); await page.click("[data-act=save-key]"); await page.waitForTimeout(700);
+  assert.strictEqual((await state()).settings.token, "", "the key is not kept");
+  const alert = await text(page, ".alert");
+  assert.match(alert, /genuine, but it isn't allowed to open your cards/);
+  assert.match(alert, /Only select repositories.*blog-fixes.*Contents.*Read and write/, "the note names the exact settings");
+  assert.ok(!alert.includes(GOOD_KEY), "the note never contains the key");
+  assert.ok(await page.isVisible("[data-act=copy-keyfix]"));
+  repo.status = 0;                                                               // the key's settings get fixed
+  await page.fill("#token", GOOD_KEY); await page.click("[data-act=save-key]"); await page.waitForTimeout(1200);      // the box to type in stays open
+  assert.strictEqual(await text(page, ".intro h1"), "Hi, I'm Pip!", "the same key now connects");
+  await page.click(".intro .skip"); await page.waitForTimeout(300);
+  assert.ok(!(await page.$(".alert")), "and the warning is gone");
 });
 
 test("a brand-new phone opens on the connect screen, not the walkthrough", async (S) => {
@@ -561,6 +579,10 @@ test("accessibility: every screen passes the automated WCAG AA checks, light and
     const tag = dark ? "dark" : "light";
     const intro = await S.open({ dark, intro: true }); await check(intro.page, `${tag} walkthrough`);
     const nokey = await S.open({ dark, key: "" }); await check(nokey.page, `${tag} welcome`);
+    const badRepo = newRepo(); badRepo.status = 404;
+    const refused = await S.open({ dark, key: "", repo: badRepo });
+    await refused.page.click("details.extra summary"); await refused.page.fill("#token", GOOD_KEY); await refused.page.click("[data-act=save-key]"); await refused.page.waitForTimeout(700);
+    await check(refused.page, `${tag} welcome, key refused`);
     const { page, repo } = await S.open({ dark });
     await check(page, `${tag} home`);
     await page.click("[data-act=start]"); await check(page, `${tag} fact card`);

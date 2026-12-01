@@ -297,6 +297,8 @@ details.how ul { margin: 10px 0 0; padding-left: 18px; display: grid; gap: 8px; 
 
 /* sync trouble banner, first-load placeholder */
 .alert { background: var(--warn-bg); color: var(--warn-ink); border-radius: var(--r); padding: 14px; margin-bottom: 14px; }
+.alert .keyfix { background: var(--surface); color: var(--ink); border-radius: 10px; padding: 10px 12px; font-size: 14px; line-height: 1.45; user-select: all; -webkit-user-select: all; overflow-wrap: anywhere; }
+.alert code { font-size: 0.95em; }
 .alert p { margin: 6px 0 12px; font-size: 15px; }
 .alert .btn { width: auto; display: inline-block; }
 .card.loading { display: grid; gap: 12px; }
