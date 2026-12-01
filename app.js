@@ -10,7 +10,7 @@ import { pip, GEAR } from "./mascot.js";
 // Demo mode: a page can set window.BQ_DEMO = {deck} before loading this script.
 // Cards come from that deck, nothing is sent anywhere, and progress stays in this browser.
 const DEMO = window.BQ_DEMO || null;
-const APP_VERSION = "1.8";      // shown in Settings, and in the details she can copy when asking for help
+const APP_VERSION = "1.9";      // shown in Settings, and in the details she can copy when asking for help
 // Deep copy that also works on phones a few years old.
 const clone = (o) => (typeof structuredClone === "function" ? structuredClone(o) : JSON.parse(JSON.stringify(o)));
 const KEY = DEMO ? "blogquest.demo" : "blogquest.v1";
@@ -1547,6 +1547,7 @@ async function connectWith(key) {
     return;
   }
   toast("Connected! Pulling your cards…");
+  if (!S.seenIntro) view = { name: "intro", step: 0 };     // the walkthrough comes after connecting, while her cards load
   render(); sync({ quiet: true });
 }
 
@@ -1586,7 +1587,8 @@ if (!DEMO) { try { navigator.storage?.persist?.(); } catch (e) {} }
 
 // Any answers left from a lesson that was closed mid-way get packaged for upload.
 packagePending();
-if (!S.seenIntro) view = { name: "intro", step: 0 };
+// A brand-new phone opens on the connect screen (that is what she was told to expect); the walkthrough follows once the key is in.
+if (!S.seenIntro && (S.settings.token || DEMO)) view = { name: "intro", step: 0 };
 else if (recapDue() && !S.settings.reviewer) view = { name: "recap" };
 render();
 // Home-screen shortcuts: …/#start goes straight into a lesson, …/#research opens the research list.

@@ -412,7 +412,18 @@ test("a wrong key is refused at setup", async (S) => {
   await page.click("details.extra summary"); await page.fill("#token", "github_pat_WRONG"); await page.click("[data-act=save-key]"); await page.waitForTimeout(700);
   assert.strictEqual((await state()).settings.token, "");
   await page.fill("#token", GOOD_KEY); await page.click("[data-act=save-key]"); await page.waitForTimeout(1200);
+  assert.strictEqual(await text(page, ".intro h1"), "Hi, I'm Pip!", "the walkthrough comes after connecting, not before");
+  await page.click(".intro .skip"); await page.waitForTimeout(300);
   assert.ok(await page.$("[data-act=start]"));
+  await page.reload(); await page.waitForTimeout(600);
+  assert.ok(await page.$("[data-act=start]") && !(await page.$(".intro")), "and only once");
+});
+
+test("a brand-new phone opens on the connect screen, not the walkthrough", async (S) => {
+  const { page } = await S.open({ key: "", intro: true });
+  assert.ok(!(await page.$(".intro")), "no walkthrough before the key is in");
+  assert.ok(await page.isVisible("[data-act=paste-key]"), "the Paste key button is the first thing she sees");
+  assert.match(await text(page, ".card"), /Step 1 · Connect/);
 });
 
 test("progress is backed up and restored on a new phone, without her name", async (S) => {

@@ -26,7 +26,7 @@ https://wareontheglobe.github.io/Test/ is served by GitHub Pages from the **`gh-
    - Permissions: **Contents → Read and write**. Nothing else.
    - Expiration: whatever you're comfortable with (1 year is fine).
 2. **Add it to the home screen first.** iPhone: Share → *Add to Home Screen*. Android: ⋮ → *Install app*.
-3. **Open it from the home screen,** copy the key, and tap **📋 Paste key** on the welcome screen. The app checks the key before saving it.
+3. **Open it from the home screen,** copy the key, and tap **📋 Paste key** on the welcome screen. The app checks the key before saving it. Pip's short walkthrough follows once the key is in.
    On iPhone, the home-screen app keeps its own storage separate from Safari, so connect *inside* the installed app.
    On Android, you can also open `https://wareontheglobe.github.io/Test/#token=<key>` once. The key is saved and removed from the address bar. Only send that link privately.
 
