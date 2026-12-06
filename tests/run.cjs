@@ -512,6 +512,27 @@ test("a card with many sources folds the extras away until she asks for them", a
   assert.strictEqual(await page.locator(".source").count(), 1, "the next card starts folded again");
 });
 
+test("new cards arrive as soon as the app is opened or brought back, even hundreds at once", async (S) => {
+  const { page, repo, state } = await S.open();
+  await playAll(page);
+  assert.ok((await state()).frozen, "out of cards");
+  const big = (n, from) => { const d = fixtureDeck(); const q = d.cards.find((c) => ["typo", "consistency", "dated"].includes(c.type)) || d.cards[0];
+    d.cards = Array.from({ length: n }, (_, i) => ({ ...q, id: `c-${700 + Math.floor((from + i) / 50)}-${(from + i) % 50 + 1}` })); return d; };
+  // A deck pushed while she is away is fetched when she next opens the app, with no button to press.
+  repo.decks["2026-02-01"] = { sha: "big1", deck: big(375, 0) };
+  await page.reload(); await page.waitForTimeout(1500); await skipRecap(page);
+  let s = await state();
+  assert.strictEqual(Object.values(s.decks).reduce((k, d) => k + d.cards.length, 0) >= 375, true, "the big deck is on the phone");
+  assert.strictEqual(s.frozen, "", "the freeze ends");
+  assert.ok(await page.$("[data-act=start]"), "home offers a lesson straight away");
+  // The app was left open in the background: coming back to it picks up the next deck.
+  repo.decks["2026-02-02"] = { sha: "big2", deck: big(300, 375) };
+  await page.evaluate(() => { window.__bq.state.lastTry = Date.now() - 61 * 1000; document.dispatchEvent(new Event("visibilitychange")); });
+  await page.waitForTimeout(1500);
+  s = await state();
+  assert.strictEqual(Object.values(s.decks).reduce((k, d) => k + d.cards.length, 0) >= 675, true, "the second deck arrives on returning to the app");
+});
+
 test("background syncs are throttled", async (S) => {
   const { page, repo } = await S.open();
   await page.waitForTimeout(400);
