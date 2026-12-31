@@ -35,6 +35,17 @@
   ],
   "shortcuts": [
     {
+      "name": "Speed round",
+      "short_name": "Speed",
+      "url": "./#speed",
+      "icons": [
+        {
+          "src": "icons/icon-192.png",
+          "sizes": "192x192"
+        }
+      ]
+    },
+    {
       "name": "Start a lesson",
       "short_name": "Lesson",
       "url": "./#start",

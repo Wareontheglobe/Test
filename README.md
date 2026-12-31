@@ -6,7 +6,10 @@ A gamified, offline-first phone app for fact-checking a travel blog. Each lesson
 - The streak freezes when there's nothing left to check, so running out of cards never breaks it.
 - A research list for cards that need digging first. It's saved to the private repo and can be emailed, shared or copied from the app.
 - Daily quests, a weekly recap, and gear for Pip that unlocks with each level.
-- A daily reminder she can add to her calendar in one tap (the app itself can't send notifications).
+- Speed rounds: up to ten quick fixes, one tap each, with Undo.
+- Weeks in a row, which survive a missed day, next to the daily streak.
+- A card on the home screen showing exactly which fixes just went live, and a year in review around New Year.
+- Notifications when fixes go live or cards arrive, once set up (see below), and a daily reminder she can add to her calendar.
 - Lessons open with a quick fix as a warm-up, then one fact check, and typo cards show the change highlighted in place.
 - Long cards stay short on a phone: with three or more sources, the first shows and the rest fold away behind one tap, and the bottom button jumps straight to the choices.
 - Answers can be changed until they've been applied to the blog.
@@ -36,10 +39,16 @@ For the person who applies the fixes. The same app shows her answers, her resear
 
 Open `https://wareontheglobe.github.io/Test/#token=<key>&reviewer=1` once on your own phone, or switch it on under Settings → Connection. A second fine-grained token with **Contents: Read-only** on the data repo is enough for this.
 
+## Notifications
+
+The app only signs a phone up. The messages are sent by a job in the private data repo, which holds the sending key as a secret, so nothing in this public repo can send one. Until the private repo has a public key (`notify/public-key.txt`), the app doesn't mention notifications at all.
+
+To set them up, open [`setup-notifications.html`](https://wareontheglobe.github.io/Test/setup-notifications.html) once and follow its three steps. It makes the key in your browser and sends it nowhere. Each phone then needs one tap on **Turn on notifications**. An iPhone needs iOS 16.4 or later and the app opened from its home-screen icon.
+
 ## Tests
 
 ```
-node tests/run.cjs            # all end-to-end tests
+node tests/run.cjs            # all end-to-end tests, shared between a few processes (about a minute)
 node tests/run.cjs streak     # only tests whose name contains "streak"
 ```
 
@@ -53,6 +62,7 @@ The tests drive the real app in headless Chromium against a pretend GitHub (`tes
 | --- | --- |
 | `index.html`, `app.css`, `app.js` | The app (no build step, no dependencies) |
 | `mascot.js` | Pip, drawn as inline SVG |
-| `sw.js`, `manifest.webmanifest`, `icons/` | Offline support and installability |
+| `setup-notifications.html`, `.js` | One-time page that makes the key for notifications |
+| `sw.js`, `manifest.webmanifest`, `icons/` | Offline support, installability, and showing notifications |
 | `publish.sh` | Test, then publish to GitHub Pages |
 | `tests/` | End-to-end tests. `tests/vendor/axe.min.js` is the axe-core accessibility checker (MPL-2.0), used only by the tests |

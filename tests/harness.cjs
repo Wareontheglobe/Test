@@ -7,6 +7,7 @@ const { chromium, devices } = require("playwright");
 const ROOT = path.join(__dirname, "..");
 const TYPES = { ".html": "text/html", ".js": "text/javascript", ".css": "text/css", ".png": "image/png", ".webmanifest": "application/manifest+json", ".json": "application/json" };
 const REPO = "/repos/Wareontheglobe/blog-fixes";
+const VERSION = fs.readFileSync(path.join(ROOT, "app.js"), "utf8").match(/APP_VERSION = "([^"]+)"/)[1];
 const GOOD_KEY = "github_pat_TESTKEY";
 
 function serve() {
@@ -76,14 +77,16 @@ async function mockGitHub(ctx, repo) {
 
 class Session {
   constructor(browser, base) { this.browser = browser; this.base = base; this.errors = []; }
-  // Opens the app on a pretend phone. Options: device, dark, repo, key, intro (keep the walkthrough), state (saved state to start from).
-  async open({ device = "iPhone 13", dark = false, repo = newRepo(), key = GOOD_KEY, intro = false, state = null, viewport = null, hash = "" } = {}) {
+  // Opens the app on a pretend phone. Options: device, dark, repo, key, intro (keep the walkthrough), news (keep "What's new"), state (saved state to start from), init (script to run before the app).
+  async open({ device = "iPhone 13", dark = false, repo = newRepo(), key = GOOD_KEY, intro = false, state = null, viewport = null, hash = "", news = false, init = null } = {}) {
+    if (state?.seenIntro && !news) state = { seenNews: VERSION, ...state };         // tests about something else start past the "What's new" screen
     const ctx = await this.browser.newContext({ ...devices[device], ...(viewport ? { viewport } : {}), colorScheme: dark ? "dark" : "light", permissions: [] });
     await mockGitHub(ctx, repo);
     const page = await ctx.newPage();
     page.on("pageerror", (e) => this.errors.push(`page error: ${e.message}`));
     page.on("console", (m) => { if (m.type() === "error" && /Content Security Policy|Refused to/.test(m.text())) this.errors.push(`CSP: ${m.text()}`); });
     ctx.on("page", (p) => { if (p !== page) p.close().catch(() => {}); });      // source links open new tabs; close them
+    if (init) await page.addInitScript(init);
     if (state) await page.addInitScript((s) => { if (!localStorage.getItem("blogquest.v1")) localStorage.setItem("blogquest.v1", JSON.stringify(s)); }, state);
     await page.goto(this.base + (key ? `#token=${key}${hash}` : ""));
     await page.waitForTimeout(700);
@@ -105,4 +108,4 @@ async function answer(page, choice = "a", { note = "", reason = "" } = {}) {
 }
 const next = async (page) => { await page.click("#sheet [data-act=next]"); await page.waitForTimeout(80); };
 
-module.exports = { serve, newRepo, fixtureDeck, Session, answer, next, chromium, GOOD_KEY };
+module.exports = { serve, newRepo, fixtureDeck, Session, answer, next, chromium, GOOD_KEY, VERSION };

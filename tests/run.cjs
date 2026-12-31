@@ -2,7 +2,7 @@
 // End-to-end tests for Blog Quest. Run: node tests/run.cjs [name filter]
 // Needs Playwright with Chromium. Everything runs against a pretend GitHub; nothing leaves the machine.
 const assert = require("assert");
-const { serve, newRepo, fixtureDeck, Session, answer, next, chromium, GOOD_KEY } = require("./harness.cjs");
+const { serve, newRepo, fixtureDeck, Session, answer, next, chromium, GOOD_KEY, VERSION } = require("./harness.cjs");
 
 const tests = [];
 const test = (name, fn) => tests.push({ name, fn });
@@ -587,7 +587,211 @@ test("reviewer mode shows her answers and research list, and never writes", asyn
   assert.strictEqual(repo.requests.filter((r) => r.includes("responses/2026-01-02/a.json")).length, 1, "response files are downloaded once");
 });
 
-test("accessibility: every screen passes the automated WCAG AA checks, light and dark", async (S) => {
+// ---- version 2.0 ----
+// Twelve quick fixes on two posts, on top of the usual deck.
+function bigRepo(n = 12) {
+  const repo = newRepo(), base = fixtureDeck().cards.find((c) => c.id === "c-101-3");
+  repo.decks["2026-01-05"] = { sha: "big", deck: { created: "2026-01-05", cards: Array.from({ length: n }, (_, i) => ({ ...base, id: `c-${200 + (i % 2)}-${i}`,
+    post: { id: 200 + (i % 2), title: `Post number ${200 + (i % 2)}`, url: `https://example.com/${200 + (i % 2)}/`, views: { count: i % 2 ? 9000 : 8000, days: 90, as_of: "2026-01-01" } } })) } };
+  return repo;
+}
+const PUBLIC_KEY = "BNcRdreALRFXTkOOUHK1EtK2wtaz5Ry4YfYCA_0QTpQtUbVlUls0VJXg7A8u-Ts1XbjhazAkj7I99e8QcYP7DkM";
+const withKey = (repo) => { repo.files["notify/public-key.txt"] = { sha: "k1", text: PUBLIC_KEY + "\n" }; return repo; };
+// Chromium in a test has no push service, so the browser's half of the sign-up is pretend.
+const fakePush = () => {
+  let sub = null, n = 0, perm = "default"; window.__push = { get sub() { return sub; }, deny: false, drop: () => { sub = null; } };
+  Object.defineProperty(Notification, "permission", { configurable: true, get: () => perm });
+  Notification.requestPermission = async () => (perm = window.__push.deny ? "denied" : "granted");
+  PushManager.prototype.getSubscription = async () => sub;
+  PushManager.prototype.subscribe = async (o) => { if (!o.userVisibleOnly || o.applicationServerKey.length !== 65) throw new Error("bad subscribe"); const id = ++n;
+    return (sub = { toJSON: () => ({ endpoint: `https://push.example/${id}`, expirationTime: null, keys: { p256dh: "p", auth: "a" } }), unsubscribe: async () => { sub = null; return true; } }); };
+};
+// Someone who has been playing for a while: many miles, old answers whose deck has left the phone, a broken daily streak.
+function herState() {
+  const mk = (i, post, day) => ({ card_id: `old-${i}`, post: { id: post, title: `Finished post ${post}`, url: `https://example.com/${post}/`, views: { count: 3000, days: 90 } }, type: "typo",
+    claim_quote: "teh sea", decision: "apply_option", option: { id: "a", label: "Fix", action: "replace", new_text: "the sea" }, note: "", answered_at: `${day}T15:00:00.000Z` });
+  const answers = {}, live = {}; for (let i = 0; i < 6; i++) { const a = mk(i, 900 + (i % 2), dayStr(-8)); answers[a.card_id] = a; live[a.card_id] = { status: "applied" }; }
+  return { seenIntro: true, restored: true, xp: 3126, answers, live, seenLive: 6, justLive: ["old-1", "old-2", "old-3", "old-4"], recapSeen: "", days: { [dayStr(-8)]: 6, [dayStr(-15)]: 4, [dayStr(-22)]: 5 }, streak: { count: 3, lastDay: dayStr(-8), graceDay: "" }, badges: { first: dayStr(-22) } };
+}
+// The review is only offered around New Year, so the tests set the clock instead of depending on today.
+const atDate = (iso) => `{ const Real = Date, shift = new Real("${iso}").getTime() - Real.now(); class D extends Real { constructor(...a) { a.length ? super(...a) : super(Real.now() + shift); } static now() { return Real.now() + shift; } } window.Date = D; }`;
+
+test("speed round: one tap each, same miles, undo, and it uploads like any lesson", async (S) => {
+  const repo = bigRepo(12), { page, state } = await S.open({ repo, state: { seenIntro: true } });
+  assert.match(await text(page, "[data-act=speed]"), /Speed round · 10 one-tap fixes/);
+  await page.click("[data-act=speed]"); await page.waitForTimeout(400);
+  assert.match(await cardId(page), /^c-201-/, "starts with the most-read post");
+  assert.strictEqual(await text(page, ".claim del"), "teh"); assert.strictEqual(await text(page, ".claim ins"), "the");
+  // A double tap answers one card, not two.
+  await page.evaluate(() => { document.querySelector("[data-act=speed-fix]").click(); document.querySelector("[data-act=speed-fix]").click(); });
+  let s = await state(); assert.strictEqual(Object.keys(s.answers).length, 1); assert.ok(s.xp >= 10);
+  const first = Object.values(s.answers)[0];
+  assert.deepStrictEqual([first.decision, first.option.action, first.option.new_text], ["apply_option", "replace", "visit the museum"]);
+  await page.click("[data-act=undo]"); s = await state();
+  assert.deepStrictEqual([Object.keys(s.answers).length, s.xp, s.pending.length, s.streak.count], [0, 0, 0, 0], "undo takes it all back");
+  assert.strictEqual(await cardId(page), first.card_id);
+  await page.waitForTimeout(400); await page.click("[data-act=speed-keep]"); await page.waitForTimeout(400);
+  await page.click("[data-act=speed-more]"); await answer(page, "later"); await next(page);
+  for (let i = 0; i < 8; i++) { await page.waitForTimeout(380); await page.click("[data-act=speed-fix]"); }
+  await page.waitForTimeout(900);
+  assert.strictEqual(await text(page, ".complete h1"), "Speed round complete!");
+  assert.match(await text(page, ".complete .muted"), /9 checked · 1 left as is · 1 saved for research/);
+  assert.strictEqual(repo.responses.length, 1);
+  const d = repo.responses[0].body.answers.map((a) => a.decision);
+  assert.deepStrictEqual([d.length, d.filter((x) => x === "post_is_fine").length], [9, 1]);
+  s = await state(); assert.ok(s.badges.speed); assert.strictEqual(s.later.length, 1); assert.strictEqual(s.days[dayStr()], 9);
+  await page.click("[data-act=home]");
+  assert.ok(await page.$("[data-act=start]"), "normal lessons are still there");
+});
+
+test("speed round is only for simple fixes, and its shortcut works", async (S) => {
+  const { page } = await S.open({ state: { seenIntro: true } });
+  assert.ok(!(await page.$("[data-act=speed]")), "not offered when there are too few quick fixes");
+  const b = await S.open({ repo: bigRepo(5), state: { seenIntro: true } });
+  await b.page.goto(S.base + "#speed"); await b.page.reload(); await b.page.waitForTimeout(600);
+  assert.ok(await b.page.$("[data-act=speed-fix]"));
+  assert.ok(await b.page.evaluate(() => window.__bq.lesson.cards.every((c) => !c.sources.length && c.options.length === 1)), "never a fact card");
+});
+
+test("what's new appears once after an update, with the promotion and badges already earned", async (S) => {
+  const { page, state } = await S.open({ news: true, state: herState(), repo: bigRepo() });
+  assert.strictEqual(await text(page, ".complete h1"), "What's new");
+  assert.match(await text(page, ".news"), /3,126 miles make you a Cartographer \(level 10\)/);
+  assert.match(await text(page, ".news"), /already earned.*Jet Setter/);
+  assert.ok(!(await page.$("[data-act=push-on]")), "no mention of notifications until they are set up");
+  await page.click("[data-act=news-done]");
+  assert.strictEqual((await state()).seenNews, VERSION);
+  await page.reload(); await page.waitForTimeout(500);
+  assert.ok(!(await page.$(".news")), "not shown twice");
+  const fresh = await S.open();
+  await fresh.page.reload(); await fresh.page.waitForTimeout(500);
+  assert.ok(!(await fresh.page.$(".news")), "someone who has just arrived isn't told what changed");
+});
+
+test("weeks in a row, stamps from archived decks, and a warm welcome back", async (S) => {
+  const { page } = await S.open({ state: { ...herState(), recapSeen: "x" }, repo: bigRepo() }); await skipRecap(page);
+  assert.match(await text(page, ".weeks"), /3 weeks in a row/);
+  assert.strictEqual(await text(page, ".pill.streak"), "🔥 0");
+  assert.match(await text(page, ".hero .bubble"), /played 3 weeks in a row/);
+  await page.click("[data-nav=passport]");
+  assert.deepStrictEqual((await page.$$eval(".stamp", (e) => e.map((x) => x.textContent))).sort(), ["✔ Finished post 900", "✔ Finished post 901"]);
+  assert.match(await text(page, "#app"), /2,000 ?Readers a month/, "each post counted once");
+});
+
+test("fixes that went live are listed on the home screen until she has seen them", async (S) => {
+  const { page, repo, state } = await S.open({ state: { seenIntro: true } });
+  await page.click("[data-act=start]"); await finishLesson(page, "a"); await page.click("[data-act=home]");
+  assert.ok(!(await page.$(".card.live")));
+  const ids = Object.keys((await state()).answers);
+  repo.fixlog = Object.fromEntries(ids.map((id) => [id, { status: "applied" }]));
+  await syncNow(page); await page.click("[data-nav=home]");
+  assert.match(await text(page, ".card.live"), /3 of your fixes are live/);
+  assert.ok(await page.$(".card.live ins"));
+  await page.click("[data-act=live-seen]"); assert.ok(!(await page.$(".card.live")));
+  await syncNow(page); await page.click("[data-nav=home]"); assert.ok(!(await page.$(".card.live")), "not listed again");
+  const phone2 = await S.open({ repo }); await phone2.page.waitForTimeout(600);
+  assert.ok(!(await phone2.page.$(".card.live")), "a new phone doesn't list old fixes as new");
+});
+
+test("the year in review shows around New Year only, and adds up", async (S) => {
+  const y = 2026, st = () => { const s = herState(); s.recapSeen = "x"; Object.values(s.answers).forEach((a) => (a.answered_at = `${y}-12-20T15:00:00.000Z`)); s.days = { [`${y}-12-20`]: 6 }; return s; };
+  const a = await S.open({ state: st(), init: atDate("2026-12-31T12:00:00") }); await skipRecap(a.page);
+  await a.page.click("[data-act=year]");
+  const t = await text(a.page, ".year");
+  assert.match(t, /Your 2026/); assert.match(t, /6 cards decided ?across 2 posts, on 1 day/); assert.match(t, /6 fixes live on the blog ?6 typos gone/);
+  assert.match(t, /2,000 readers a month/); assert.match(t, /December 20 was your biggest day/);
+  await a.page.click("[data-act=home]"); assert.ok(!(await a.page.$(".card.up [data-act=year]")), "the card goes once opened");
+  await a.page.click("[data-nav=passport]"); assert.ok(await a.page.$("[data-act=year]"), "still in the Passport");
+  const b = await S.open({ state: st(), init: atDate("2027-01-10T12:00:00") }); await skipRecap(b.page); assert.match(await text(b.page, ".card.up"), /Your 2026/);
+  const c = await S.open({ state: st(), init: atDate("2027-03-10T12:00:00") }); await skipRecap(c.page); assert.ok(!(await c.page.$("[data-act=year]")));
+});
+
+test("notifications: hidden until set up, then sign up, renew and switch off", async (S) => {
+  const none = await S.open({ state: { seenIntro: true }, init: fakePush });
+  await none.page.click("[data-nav=settings]"); assert.ok(!(await none.page.$("[data-act=push-on]")), "nothing offered without a key");
+  const repo = withKey(newRepo()), { page, state } = await S.open({ repo, state: { seenIntro: true }, init: fakePush });
+  assert.match(await text(page, "#app"), /Want to know when a fix goes live/);
+  await page.click("[data-act=push-on]"); await page.waitForTimeout(700);
+  const file = Object.keys(repo.files).find((f) => f.startsWith("notify/devices/"));
+  assert.ok(file, "sign-up saved in the private repo");
+  let saved = JSON.parse(repo.files[file].text);
+  assert.deepStrictEqual([saved.endpoint, saved.keys.p256dh, saved.keys.auth], ["https://push.example/1", "p", "a"]);
+  assert.ok(!(await page.$("[data-act=push-on]")));
+  const puts = () => repo.requests.filter((r) => r.startsWith("PUT") && r.includes("notify/")).length, n = puts();
+  await syncNow(page); assert.strictEqual(puts(), n, "not saved again when nothing changed");
+  await page.evaluate(() => window.__push.drop()); await syncNow(page);
+  assert.strictEqual(JSON.parse(repo.files[file].text).endpoint, "https://push.example/2", "a replaced sign-up is saved");
+  await page.click("[data-act=push-off]"); await page.waitForTimeout(600);
+  assert.deepStrictEqual(JSON.parse(repo.files[file].text), { off: true }); assert.strictEqual((await state()).push.on, false);
+  assert.deepStrictEqual(repo.badHeaders || [], []);
+});
+
+test("notifications: saying no, 'not now', and a failed sign-up never get in the way", async (S) => {
+  const a = await S.open({ repo: withKey(newRepo()), state: { seenIntro: true }, init: fakePush });
+  await a.page.click("[data-act=push-later]"); assert.ok(!(await a.page.$("[data-act=push-on]")));
+  await a.page.click("[data-nav=settings]"); await a.page.evaluate(() => (window.__push.deny = true));
+  await a.page.click("[data-act=push-on]"); await a.page.waitForTimeout(300);
+  assert.match(await text(a.page, "#app"), /Notifications are blocked/);
+  const repo = withKey(newRepo()), b = await S.open({ repo, state: { seenIntro: true }, init: fakePush });
+  await b.page.evaluate(() => { PushManager.prototype.subscribe = async () => { throw new Error("no push service"); }; });
+  await b.page.click("[data-act=push-on]"); await b.page.waitForTimeout(500);
+  await b.page.click("[data-act=start]"); await finishLesson(b.page, "a");
+  assert.strictEqual(repo.responses.length, 1, "answers still upload"); assert.strictEqual((await b.state()).syncError, null);
+});
+
+test("a notification service that never answers doesn't hold up a sync", async (S) => {
+  const { page, repo, state } = await S.open({ repo: withKey(newRepo()), init: fakePush, state: { seenIntro: true } });
+  await page.evaluate(() => { PushManager.prototype.getSubscription = () => new Promise(() => {}); });
+  await page.click("[data-act=push-on]"); await page.waitForTimeout(200);
+  await page.click("[data-act=start]"); await finishLesson(page, "a"); await page.waitForTimeout(500);
+  assert.strictEqual(repo.responses.length, 1, "answers go up first");
+  await page.waitForTimeout(10500); const before = (await state()).lastSync;
+  await page.click("[data-act=home]"); await syncNow(page); await page.waitForTimeout(10500);
+  assert.notStrictEqual((await state()).lastSync, before, "later syncs still finish");
+});
+
+test("a push message is shown, even a damaged one", async (S) => {
+  // The slimmed-down browser the other tests use refuses all notifications, so this one runs in full Chromium.
+  const full = await chromium.launch({ channel: "chromium" }); S.browser = full; S.after = () => full.close();
+  const { ctx, page } = await S.open({ state: { seenIntro: true } });
+  await ctx.grantPermissions(["notifications"], { origin: new URL(S.base).origin });
+  await page.evaluate(() => navigator.serviceWorker.ready);
+  const cdp = await ctx.newCDPSession(page); let reg = "";
+  cdp.on("ServiceWorker.workerRegistrationUpdated", (e) => { reg = e.registrations.at(-1)?.registrationId || reg; });
+  await cdp.send("ServiceWorker.enable"); await page.waitForTimeout(300);
+  const shown = () => page.evaluate(async () => (await (await navigator.serviceWorker.ready).getNotifications()).map((n) => [n.title, n.body]));
+  const send = async (data) => { await cdp.send("ServiceWorker.deliverPushMessage", { origin: new URL(S.base).origin, registrationId: reg, data }); await page.waitForTimeout(400); };
+  await send(JSON.stringify({ title: "3 fixes are live", body: "Have a look" })); assert.deepStrictEqual(await shown(), [["3 fixes are live", "Have a look"]]);
+  await send("{oops"); assert.deepStrictEqual(await shown(), [["Blog Quest", "Pip has news for you."]]);
+});
+
+test("the notification key page makes a working key pair and keeps it on the page", async (S) => {
+  const { ctx, page, repo } = await S.open({ key: "" }); const asked = [];
+  page.on("request", (r) => asked.push(r.url()));
+  await page.goto(S.base + "setup-notifications.html"); await page.waitForTimeout(400);
+  const key = await page.inputValue("#key");
+  assert.match(key, /^[\w-]{43}$/);
+  const { createECDH } = require("crypto"), e = createECDH("prime256v1"); e.setPrivateKey(Buffer.from(key, "base64url"));
+  assert.strictEqual(e.getPublicKey().length, 65);
+  assert.strictEqual(await page.getAttribute("#key", "type"), "password", "hidden on screen");
+  assert.ok(asked.every((u) => u.startsWith(S.base)), "nothing sent anywhere"); assert.strictEqual(repo.requests.length, 0);
+  assert.ok(await page.evaluate((k) => !JSON.stringify(localStorage).includes(k) && !location.href.includes(k), key));
+  await page.reload(); await page.waitForTimeout(300); assert.notStrictEqual(await page.inputValue("#key"), key);
+});
+
+test("version 2 screens fit a small phone, and the research list can be worked through", async (S) => {
+  const { page } = await S.open({ news: true, state: herState(), repo: withKey(bigRepo()), init: fakePush, viewport: { width: 320, height: 568 } });
+  const fits = async (where) => assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), `sideways scroll on ${where}`);
+  await fits("news"); await page.click("[data-act=news-done]"); await page.waitForTimeout(500); await fits("home");
+  await page.click("[data-act=speed]"); await fits("speed"); await page.waitForTimeout(400);
+  assert.ok(await page.evaluate(() => document.querySelector("[data-act=speed-fix]").getBoundingClientRect().bottom <= window.innerHeight), "Fix it is on screen without scrolling");
+  await page.click("[data-act=quit]");
+  await page.click("[data-act=start]"); for (let i = 0; i < 3; i++) { await answer(page, "later"); await next(page); }
+  await page.waitForTimeout(300); await page.click("[data-act=sort-research]");
+  assert.strictEqual(await page.evaluate(() => window.__bq.lesson.cards.length), 3);
+});
+
+for (const dark of [false, true]) test(`accessibility: every screen passes the automated WCAG AA checks, ${dark ? "dark" : "light"}`, async (S) => {
   const axe = require("fs").readFileSync(require("path").join(__dirname, "vendor", "axe.min.js"), "utf8");
   const problems = [];
   const check = async (page, where) => {
@@ -596,7 +800,7 @@ test("accessibility: every screen passes the automated WCAG AA checks, light and
     const res = await page.evaluate(() => window.axe.run(document, { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21aa", "best-practice"] } }));
     res.violations.forEach((v) => v.nodes.forEach((n) => problems.push(`${where}: ${v.id} at ${n.target.join(" ")}`)));
   };
-  for (const dark of [false, true]) {
+  {
     const tag = dark ? "dark" : "light";
     const intro = await S.open({ dark, intro: true }); await check(intro.page, `${tag} walkthrough`);
     const nokey = await S.open({ dark, key: "" }); await check(nokey.page, `${tag} welcome`);
@@ -620,20 +824,50 @@ test("accessibility: every screen passes the automated WCAG AA checks, light and
     repo.status = 401; await page.click("[data-act=sync]"); await page.waitForTimeout(600); await page.click("[data-nav=home]"); await check(page, `${tag} warning banner`);
     const rv = await S.open({ dark, repo: (() => { const r = newRepo(); const c = fixtureDeck().cards[2]; r.responses.push({ path: "responses/2026-01-02/a.json", body: { answers: [{ card_id: c.id, post: c.post, claim_quote: c.claim.quote, decision: "apply_option", option: c.options[0], answered_at: "2026-01-02T10:00:00Z" }] } }); return r; })(), hash: "&reviewer=1" });
     await check(rv.page, `${tag} reviewer`);
+    const big = await S.open({ dark, news: true, state: herState(), repo: withKey(bigRepo(12)), init: fakePush });
+    await big.page.waitForTimeout(500); await big.page.click("[data-nav=home], [data-act=news-done]"); await big.page.evaluate(() => { const s = window.__bq.state; s.seenNews = ""; });
+    await check(big.page, `${tag} home with everything on it`);
+    await big.page.click("[data-nav=settings]"); await check(big.page, `${tag} settings with notifications`);
+    await big.page.click("[data-act=show-news]"); await check(big.page, `${tag} what's new`); await big.page.click("[data-act=news-done]");
+    await big.page.click("[data-act=year]"); await big.page.waitForTimeout(600); await check(big.page, `${tag} year in review`); await big.page.click("[data-act=home]");
+    await big.page.click("[data-act=speed]"); await big.page.waitForTimeout(400); await check(big.page, `${tag} speed card`);
+    await big.page.click("[data-act=speed-fix]"); await check(big.page, `${tag} speed card with undo`);
   }
   assert.deepStrictEqual(problems, []);
 });
 
+// With no arguments beyond a filter, the tests are shared out between a few processes (a little over one per processor core, at most six; they mostly wait).
+function shareOut(n) {
+  const { spawn } = require("child_process");
+  const run = (i) => new Promise((resolve) => {
+    let out = ""; const p = spawn(process.execPath, [__filename, ...process.argv.slice(2)], { env: { ...process.env, BQ_SHARD: `${i}/${n}` } });
+    p.stdout.on("data", (d) => { out += d; const cut = out.lastIndexOf("\n") + 1; process.stdout.write(out.slice(0, cut)); out = out.slice(cut); }); p.stderr.pipe(process.stderr);
+    p.on("close", (code) => { process.stdout.write(out); resolve(code); });
+  });
+  return Promise.all(Array.from({ length: n }, (_, i) => run(i)));
+}
+
 (async () => {
+  const shard = (process.env.BQ_SHARD || "").split("/").map(Number);
   const filter = process.argv.slice(2).filter((a) => !a.startsWith("--") && a !== "off" && a !== "on")[0];   // flags such as --trace off are not a name filter
   if (filter && !tests.some((x) => x.name.includes(filter))) { console.error(`No test name contains "${filter}".`); process.exit(2); }
+  const matching = tests.filter((x) => !filter || x.name.includes(filter));
+  const workers = shard.length === 2 ? 1 : Math.min(6, require("os").cpus().length + 2, matching.length);
+  if (workers > 1) {
+    const bad = (await shareOut(workers)).filter(Boolean).length;
+    console.log(bad ? "\nsome tests failed (see FAIL above)" : `\nall ${matching.length} passed${filter ? ` (of ${tests.length}; name filter "${filter}")` : ""}`);
+    process.exit(bad ? 1 : 0);
+  }
   const server = await serve();
   const browser = await chromium.launch();
   let failed = 0;
   // Browser tests can trip on timing now and then. A failed test gets one more try; if it then passes it is
   // reported as flaky, so a real problem (fails twice) is never hidden and a shaky test is still visible.
   let flaky = 0;
-  const chosen = tests.filter((x) => !filter || x.name.includes(filter));
+  // Each test goes to whichever process has least to do; the accessibility checks take several times as long as the rest.
+  const load = Array(shard[1] || 1).fill(0);
+  const mine = (t) => { const k = load.indexOf(Math.min(...load)); load[k] += t.name.startsWith("accessibility") ? 25 : 4; return k === shard[0]; };
+  const chosen = shard.length === 2 ? [...matching].sort((x, y) => y.name.startsWith("accessibility") - x.name.startsWith("accessibility")).filter(mine) : matching;
   for (const t of chosen) {
     let lastError = null;
     for (let attempt = 1; attempt <= 2; attempt++) {
@@ -643,10 +877,11 @@ test("accessibility: every screen passes the automated WCAG AA checks, light and
         await t.fn(S);
         assert.deepStrictEqual(S.errors, [], "errors in the page");
         console.log(`ok    ${t.name} (${((Date.now() - started) / 1000).toFixed(1)}s)${attempt > 1 ? "  [flaky: passed on the second try]" : ""}`);
-        if (attempt > 1) { flaky++; console.log(`      first try failed with: ${String(lastError.message).split("\n").slice(0, 4).join(" | ")}`); }
+        if (attempt > 1) { flaky++; console.log(`      first try failed with: ${String(lastError.message).split("\n").slice(0, 12).join(" | ")}`); }
         lastError = null;
       } catch (e) { lastError = e; }
       for (const c of browser.contexts()) await c.close();
+      if (S.after) await S.after();
       if (!lastError) break;
     }
     if (lastError) {
@@ -655,6 +890,6 @@ test("accessibility: every screen passes the automated WCAG AA checks, light and
     }
   }
   await browser.close(); server.close();
-  console.log(failed ? `\n${failed} failed` : `\nall ${chosen.length} passed${chosen.length < tests.length ? ` (of ${tests.length}; name filter "${filter}")` : ""}${flaky ? ` (${flaky} needed a second try)` : ""}`);
+  if (shard.length !== 2) console.log(failed ? `\n${failed} failed` : `\nall ${chosen.length} passed${chosen.length < tests.length ? ` (of ${tests.length}; name filter "${filter}")` : ""}${flaky ? ` (${flaky} needed a second try)` : ""}`);
   process.exit(failed ? 1 : 0);
 })();

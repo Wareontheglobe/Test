@@ -7,19 +7,21 @@ import { pip, GEAR } from "./mascot.js";
    responses/*.json in the same repo whenever the phone is online.
    ========================================================================= */
 
-// Demo mode: a page can set window.BQ_DEMO = {deck} before loading this script.
+// Demo mode: a page can set window.BQ_DEMO = {deck, state?} before loading this script.
 // Cards come from that deck, nothing is sent anywhere, and progress stays in this browser.
 const DEMO = window.BQ_DEMO || null;
-const APP_VERSION = "1.10";      // shown in Settings, and in the details she can copy when asking for help
+const APP_VERSION = "2.0";      // shown in Settings, and in the details she can copy when asking for help
 // Deep copy that also works on phones a few years old.
 const clone = (o) => (typeof structuredClone === "function" ? structuredClone(o) : JSON.parse(JSON.stringify(o)));
 const KEY = DEMO ? "blogquest.demo" : "blogquest.v1";
 const XP = { answer: 10, high: 5, note: 5, source: 5, later: 2, opened: 3 };
 // Miles needed for each rank.
-const LEVELS = [[0, "Tourist"], [50, "Wanderer"], [120, "Backpacker"], [250, "Explorer"], [450, "Pathfinder"], [700, "Globetrotter"], [1000, "Trailblazer"], [1500, "Legend"]];
+const LEVELS = [[0, "Tourist"], [50, "Wanderer"], [120, "Backpacker"], [250, "Explorer"], [450, "Pathfinder"], [700, "Globetrotter"], [1000, "Trailblazer"], [1500, "Legend"],
+  [2200, "Voyager"], [3000, "Cartographer"], [4000, "Captain"], [5500, "Ambassador"], [7500, "Circumnavigator"], [10000, "World Class"], [15000, "Living Legend"]];
 const STREAK_MILESTONES = [3, 7, 14, 30, 50, 100];
 // Lessons are bite-size: three cards, or everything that's left when that's four or fewer.
 const lessonSize = (n) => (n <= 4 ? n : 3);
+const SPEED_SIZE = 10, SPEED_MIN = 4;      // a speed round is up to ten one-tap quick fixes, offered when at least four are waiting
 const SEV_ORDER = { high: 0, medium: 1, low: 2 };
 const FINE_REASONS = [
   ["first_hand", "I know first-hand"],
@@ -61,6 +63,13 @@ const DEFAULTS = {
   progressAt: 0,
   live: {},         // cardId -> fix-log entry, for answers that are now live on the blog
   seenLive: 0,      // how many live fixes she has already been told about
+  justLive: [],     // cardIds that went live since she last looked, for the card on the home screen
+  speedRounds: 0,   // speed rounds finished
+  seenNews: "",     // the last version whose "What's new" screen she has seen
+  yearSeen: "",     // the last year whose review she has opened or put away
+  pushKey: "",      // public key for notifications, from the private repo; empty until notifications are set up there
+  pushKeyAt: 0,
+  push: { on: false, id: "", sent: "", asked: false },   // this phone's notification sign-up
 };
 
 let S = load();
@@ -69,12 +78,13 @@ let lesson = null;    // {cards, i, selected, earned, startXp, done}
 let syncing = false;
 
 /* ---------------- storage ---------------- */
+function fill(raw) { return { ...clone(DEFAULTS), ...clone(raw), settings: { ...DEFAULTS.settings, ...raw.settings } }; }
 function load() {
   try {
     const raw = JSON.parse(localStorage.getItem(KEY) || "null");
-    if (raw) return { ...clone(DEFAULTS), ...raw, settings: { ...DEFAULTS.settings, ...raw.settings } };
+    if (raw) return fill(raw);
   } catch (e) { /* storage blocked or corrupt — start fresh in memory */ }
-  return clone(DEFAULTS);
+  return DEMO?.state ? fill(DEMO.state) : clone(DEFAULTS);      // a demo page can start part-way through someone's game
 }
 let saveWarned = false;
 function save() {
@@ -125,6 +135,18 @@ function mixLesson(cards) {
   }
   return out;
 }
+// The one suggested change a speed-round card offers, or null if the card needs the full screen.
+const liveOptions = (c) => (c.options || []).filter((o) => !o.valid_until || o.valid_until >= today());
+function speedOption(c) {
+  const o = liveOptions(c);
+  return isQuickFix(c) && c.confidence !== "check" && o.length === 1 && o[0].action === "replace" && o[0].new_text ? o[0] : null;
+}
+// Speed rounds stay with one post at a time, most-read first, so posts get finished and stamped.
+function speedCards() {
+  const views = (c) => c.post?.views?.count || 0;
+  return openCards().filter(speedOption).sort((a, b) => views(b) - views(a) || String(a.post?.id).localeCompare(String(b.post?.id)));
+}
+const speedSize = (n) => Math.min(SPEED_SIZE, n);
 const viewsLine = (post) => (post?.views?.count ? `👀 ${num(post.views.count)} views in the last ${Math.max(1, Math.round((post.views.days || 30) / 30))} month${post.views.days > 45 ? "s" : ""}` : "");
 function toast(msg) {
   const t = $("#toast"); t.textContent = msg; t.classList.add("show");
@@ -177,6 +199,17 @@ function posts() {
     open: p.cards.filter((c) => !S.answers[c.id] && !S.later.includes(c.id)).length,
   }));
 }
+// Posts where nothing is left to decide. Worked out from her answers, so a stamp stays
+// after a finished deck is archived and its cards leave the phone.
+function stampedPosts() {
+  const left = new Set(allCards().filter((c) => !S.answers[c.id]).map((c) => String(c.post?.id ?? c.post?.url ?? c.post?.title)));
+  const out = new Map();
+  Object.values(S.answers).forEach((a) => {
+    const k = String(a.post?.id ?? a.post?.url ?? a.post?.title);
+    if (a.post && !left.has(k)) out.set(k, a.post.title || "Untitled post");
+  });
+  return [...out.values()];
+}
 function streakAlive() {
   // ">= yesterday" rather than "is today or yesterday": if the phone's date steps back a day
   // (a flight across the date line, a clock change), the last day played can be "tomorrow".
@@ -211,6 +244,22 @@ function weekDays() {
     out.push({ letter: "SMTWTFS"[d.getDay()], played, frozen: !played && !!(S.frozenDays[k] || (S.frozen && k >= S.frozen)), today: i === 0 });
   }
   return out;
+}
+// Weeks in a row with at least one card decided. The current week only ever adds: it can't break the run until it is over.
+// A week she couldn't play because there were no cards is skipped, not counted against her.
+function weekStreak() {
+  let n = 0;
+  for (let w = 0; w < 104; w++) {
+    const start = mondayOf(); start.setDate(start.getDate() - 7 * w);
+    let played = false, frozen = false;
+    for (let i = 0; i < 7; i++) {
+      const d = new Date(start); d.setDate(d.getDate() + i); const k = dayKey(d);
+      if (S.days[k] > 0) played = true;
+      if (S.frozenDays[k] || (S.frozen && k >= S.frozen && k <= today())) frozen = true;
+    }
+    if (played) n++; else if (w && !frozen) break;
+  }
+  return n;
 }
 function resolvedCount() { return Object.keys(S.answers).length; }
 function addXp(n) { if (n) { S.xp += n; S.xpDays[today()] = (S.xpDays[today()] || 0) + n; } }
@@ -275,7 +324,7 @@ function lastWeek() {
 const recapDue = () => S.recapSeen !== dayKey(mondayOf()) && lastWeek().cards > 0;
 
 /* ---------------- daily reminder ----------------
-   The app can't send notifications by itself, so the reminder is a repeating calendar event with an alert. */
+   Notifications (below) are for news. A nudge at a time of her choosing is a repeating calendar event with an alert. */
 function reminderLinks(time) {
   const [h, m] = String(time || "19:30").split(":").map(Number);
   const start = new Date(); start.setHours(h || 0, m || 0, 0, 0);
@@ -294,6 +343,7 @@ function reminderLinks(time) {
 }
 
 /* ---------------- badges ---------------- */
+const liveCount = () => Object.keys(S.live || {}).length;
 const BADGES = [
   { id: "first", e: "🔎", name: "First Catch", how: "Resolve your first card", test: () => resolvedCount() >= 1 },
   { id: "lesson", e: "🎒", name: "Day Tripper", how: "Finish a full lesson", test: () => (S.fullLessons || 0) >= 1 },
@@ -306,10 +356,24 @@ const BADGES = [
   { id: "ten", e: "🧭", name: "Navigator", how: "Resolve 10 cards", test: () => resolvedCount() >= 10 },
   { id: "fifty", e: "🏔️", name: "Summit", how: "Resolve 50 cards", test: () => resolvedCount() >= 50 },
   { id: "sleuth", e: "🕵️", name: "Sleuth", how: "Add your own source", test: () => Object.values(S.answers).some((a) => a.extra_source_url) },
-  { id: "stamp", e: "🛂", name: "Stamped", how: "Finish every card on a post", test: () => posts().some((p) => p.done && p.done === p.cards.length) },
+  { id: "stamp", e: "🛂", name: "Stamped", how: "Finish every card on a post", test: () => stampedPosts().length >= 1 },
   { id: "miles500", e: "✈️", name: "Frequent Flyer", how: "Earn 500 miles", test: () => S.xp >= 500 },
   { id: "live", e: "📰", name: "Published", how: "A fix you chose goes live", test: () => Object.keys(S.live || {}).length >= 1 },
-  { id: "live10", e: "🏆", name: "Editor in Chief", how: "10 fixes live on the blog", test: () => Object.keys(S.live || {}).length >= 10 },
+  { id: "live10", e: "🏆", name: "Editor in Chief", how: "10 fixes live on the blog", test: () => liveCount() >= 10 },
+  { id: "speed", e: "⚡", name: "Quick Draw", how: "Finish a speed round", test: () => (S.speedRounds || 0) >= 1 },
+  { id: "speed10", e: "🏎️", name: "Express Lane", how: "Finish 10 speed rounds", test: () => (S.speedRounds || 0) >= 10 },
+  { id: "weeks4", e: "🗓️", name: "Regular", how: "Play 4 weeks in a row", test: () => weekStreak() >= 4 },
+  { id: "weeks12", e: "🎟️", name: "Season Ticket", how: "Play 12 weeks in a row", test: () => weekStreak() >= 12 },
+  { id: "hundred", e: "💯", name: "Century", how: "Resolve 100 cards", test: () => resolvedCount() >= 100 },
+  { id: "c250", e: "🗻", name: "High Peak", how: "Resolve 250 cards", test: () => resolvedCount() >= 250 },
+  { id: "c500", e: "🚀", name: "Lift-off", how: "Resolve 500 cards", test: () => resolvedCount() >= 500 },
+  { id: "c1000", e: "🪐", name: "Out of This World", how: "Resolve 1,000 cards", test: () => resolvedCount() >= 1000 },
+  { id: "stamps10", e: "📔", name: "Stamp Collector", how: "Finish 10 posts", test: () => stampedPosts().length >= 10 },
+  { id: "stamps50", e: "🗃️", name: "Full Passport", how: "Finish 50 posts", test: () => stampedPosts().length >= 50 },
+  { id: "live100", e: "🗞️", name: "Front Page", how: "100 fixes live on the blog", test: () => liveCount() >= 100 },
+  { id: "live500", e: "🎖️", name: "Hall of Fame", how: "500 fixes live on the blog", test: () => liveCount() >= 500 },
+  { id: "miles2500", e: "🛩️", name: "Jet Setter", how: "Earn 2,500 miles", test: () => S.xp >= 2500 },
+  { id: "miles10k", e: "🌐", name: "Round the World", how: "Earn 10,000 miles", test: () => S.xp >= 10000 },
 ];
 function checkBadges() {
   const fresh = [];
@@ -490,9 +554,10 @@ async function pushResearch() {
    Miles, streak and badges live on the phone. A copy is kept in progress/state.json in the
    private repo so a new phone, or a reinstall, picks up where she left off. No name or email in it. */
 function progressDoc() {
-  const days = Object.fromEntries(Object.entries(S.days).sort().slice(-120));
+  const days = Object.fromEntries(Object.entries(S.days).sort().slice(-400));
   return JSON.stringify({ app: "blog-quest", version: 1, xp: S.xp, streak: S.streak, frozen: S.frozen, frozenDays: S.frozenDays, days,
     badges: S.badges, researchResolved: S.researchResolved || 0, redone: S.redone, seenLive: S.seenLive || 0,
+    speedRounds: S.speedRounds || 0, fullLessons: S.fullLessons || 0, yearSeen: S.yearSeen || "",
     dailyGoal: S.settings.dailyGoal, sound: S.settings.sound }, null, 1);
 }
 async function pushProgress(force) {
@@ -526,6 +591,7 @@ function applyProgress(p) {
   S.xp = p.xp || 0; S.streak = { ...S.streak, ...(p.streak || {}) }; S.frozen = p.frozen || ""; S.frozenDays = p.frozenDays || {};
   S.days = { ...(p.days || {}), ...S.days }; S.badges = { ...(p.badges || {}), ...S.badges };
   S.researchResolved = p.researchResolved || 0; S.redone = p.redone || {}; S.seenLive = p.seenLive || 0;
+  S.speedRounds = p.speedRounds || 0; S.fullLessons = p.fullLessons || 0; S.yearSeen = p.yearSeen || "";
   if (p.dailyGoal) S.settings.dailyGoal = p.dailyGoal;
   if (typeof p.sound === "boolean") S.settings.sound = p.sound;
   S.progressSaved = progressDoc(); S.restoredProgress = true;
@@ -695,6 +761,7 @@ async function sync({ quiet = false } = {}) {
     await restoreAnswered();          // must finish before the research list or progress backup is written
     await pushResearch();
     const newlyLive = await pullFixLog();
+    await syncPush();
     await pushProgress(!quiet || sent > 0);
     S.lastSync = new Date().toISOString(); S.syncError = null; save();
     if (wasFresh && S.restoredProgress) { toast(`Welcome back! Your ${S.xp} miles and streak are restored.`); quiet = true; S.restoredProgress = false; }
@@ -726,6 +793,7 @@ async function pullFixLog() {
   const res = await gh(`contents/fixes/applied.json?ref=${encodeURIComponent(S.settings.branch)}`, { headers: { Accept: "application/vnd.github.raw+json" } });
   if (!res.ok) return 0;
   let log; try { log = await res.json(); } catch (e) { return 0; }
+  const before = S.live || {}, known = Object.keys(before).length > 0 || !S.seenLive;   // on a new phone the old list is empty, so nothing counts as new
   S.live = {}; S.fixlog = {};
   Object.entries(log || {}).forEach(([id, e]) => {
     if (!e || !e.status) return;
@@ -735,6 +803,7 @@ async function pullFixLog() {
   const n = Object.keys(S.live).length;
   const fresh = Math.max(0, n - (S.seenLive || 0));
   S.seenLive = n;
+  if (known) S.justLive = [...new Set([...(S.justLive || []), ...Object.keys(S.live).filter((id) => !before[id] && S.answers[id])])].filter((id) => S.live[id]);
   if (view.name !== "lesson") checkBadges();       // mid-lesson, leave new badges for the lesson-complete screen to announce
   save();
   return fresh;
@@ -801,16 +870,16 @@ function render() {
   updateFreeze();
   ensureQuests();
   const app = $("#app");
-  const bare = ["lesson", "complete", "intro", "recap"].includes(view.name);   // full-screen views without the tab bar
+  const bare = ["lesson", "complete", "intro", "recap", "news", "year"].includes(view.name);   // full-screen views without the tab bar
   app.classList.toggle("lesson-mode", bare);
   const html = {
-    home: homeView, lesson: lessonView, complete: completeView, later: laterView, passport: passportView, settings: settingsView, intro: introView, recap: recapView,
+    home: homeView, lesson: lessonView, complete: completeView, later: laterView, passport: passportView, settings: settingsView, intro: introView, recap: recapView, news: newsView, year: yearView,
   }[view.name]();
   app.innerHTML = html + (bare ? "" : navView());
   bind();
   window.scrollTo(0, 0);
   updateIconBadge();
-  const screen = view.name + (view.name === "lesson" ? lesson.i : view.step || "");
+  const screen = view.name + (view.name === "lesson" ? `${lesson.i}${lesson.full ? "f" : ""}` : view.step || "");
   if (screen !== render.screen) {
     render.screen = screen;
     const h = $("#app h1, #app h2, #app .chip");
@@ -840,6 +909,7 @@ function greeting(open) {
   const doneToday = S.days[today()] || 0;
   if (doneToday >= S.settings.dailyGoal) return pick([`Daily goal smashed${name}! 🎉 Bonus rounds still count.`, "You're on fire today. Want to keep going?"]);
   if (!doneToday && streakNow() >= 2) return `Check one card to keep your ${streakNow()}-day streak going${name} 🔥`;
+  if (!doneToday && !streakNow() && weekStreak() >= 2) return `Welcome back${name}! You've played ${weekStreak()} weeks in a row. A speed round takes a minute.`;
   if (!doneToday && S.streak.count >= 2 && !streakNow()) return `Welcome back${name}! Let's start a new streak today.`;
   return pick([`Hi${name}! I found ${open} thing${open === 1 ? "" : "s"} that might need a look.`, `Ready for a quick fact-check trip${name}?`, `${open} possible fix${open === 1 ? "" : "es"} waiting — let's go!`]);
 }
@@ -851,7 +921,7 @@ function homeView() {
   const goal = S.settings.dailyGoal;
   const pct = Math.min(100, Math.round((doneToday / goal) * 100));
   const ps = posts().sort((a, b) => (b.open > 0) - (a.open > 0) || b.views - a.views);
-  const L = level(), week = weekDays(), size = lessonSize(open.length);
+  const L = level(), week = weekDays(), size = lessonSize(open.length), weeks = weekStreak(), fast = speedCards().length;
   const goalText = doneToday >= goal ? "Done for today — nice!"
     : !open.length ? (S.frozen ? "Nothing left to check. Streak protected ❄️" : "Nothing left to check right now")
     : open.length < goal - doneToday ? `${open.length} card${open.length === 1 ? "" : "s"} left to check`
@@ -879,20 +949,22 @@ function homeView() {
   if (!allCards().length && navigator.onLine && !err && (syncing || !S.lastSync)) return `${topbar()}<h1 class="sr-only">Blog Quest</h1>
     <div class="hero">${pipG("think", 104)}<div class="bubble">Fetching your cards…</div></div>
     <div class="card loading" aria-busy="true"><i></i><i></i><i></i></div>`;
-  return `${topbar()}<h1 class="sr-only">Blog Quest</h1>${banner}
+  return `${topbar()}<h1 class="sr-only">Blog Quest</h1>${banner}${justLiveCard()}
     <div class="hero">${pipG(open.length ? "happy" : "sleepy", 104)}<div class="bubble">${esc(greeting(open.length))}</div></div>
     <div class="goal">
       <div class="ring" style="--p:${pct}"><span>${Math.min(doneToday, goal)}/${goal}</span></div>
       <div style="flex:1;min-width:0"><b>Daily goal</b><small>${goalText}</small>
         <div class="week" role="img" aria-label="Played ${week.filter((d) => d.played).length} of the last 7 days">${week.map((d) =>
           `<div class="day ${d.played ? "played" : d.frozen ? "frozen" : ""} ${d.today ? "today" : ""}"><span>${d.letter}</span><i>${d.played ? "✓" : d.frozen ? "❄" : ""}</i></div>`).join("")}</div>
+        ${weeks >= 2 ? `<small class="weeks">🗓️ <b>${weeks} weeks in a row</b></small>` : ""}
       </div>
     </div>
     <div class="levelrow"><b>Level ${L.n} · ${L.name}</b><div class="bar sm"><i style="width:${L.pct}%"></i></div>
       <small>${L.next ? `${L.next - S.xp} miles to ${L.nextName}` : "Top rank!"}</small></div>
     ${open.length ? `<button class="btn" data-act="start">Start lesson · ${size} card${size === 1 ? "" : "s"}</button>`
       : `<button class="btn ghost" data-act="sync">${S.settings.token ? "Check for new cards" : "Open Settings"}</button>`}
-    <div style="margin-top:14px">${questsHtml()}</div>
+    ${fast >= SPEED_MIN ? `<button class="btn sun" data-act="speed" style="margin-top:14px">⚡ Speed round · ${speedSize(fast)} one-tap fixes</button>` : ""}
+    <div style="margin-top:14px">${yearCard()}${pushPrompt()}${questsHtml()}</div>
     ${!standalone ? `<div class="tip">📲 <b>Tip:</b> add this to your home screen so it works offline. iPhone: Share → <i>Add to Home Screen</i>. Android: menu ⋮ → <i>Install app</i>.</div>` : ""}
     ${ps.length ? `<h2>Your journey</h2><p class="muted small" style="margin:-4px 0 14px">Each stop is one of your posts. Tap one to check just that post.</p><div class="path">${ps.map((p) => {
       const cls = p.open === 0 ? (p.done ? "done" : "locked") : "";
@@ -928,6 +1000,170 @@ function recapView() {
     </div>
     <div class="card" style="width:100%"><b>🔥 ${streakNow()}-day streak</b>${live ? ` · <b>📰 ${live}</b> fix${live === 1 ? "" : "es"} live on the blog` : ""}</div>
     <div style="width:100%;margin-top:auto"><button class="btn" data-act="recap-done">Start this week</button></div></div>`;
+}
+
+/* ---------------- fixes that just went live ---------------- */
+function justLiveCard() {
+  const list = (S.justLive || []).map((id) => S.answers[id]).filter(Boolean);
+  if (!list.length) return "";
+  const line = (a) => `<li><span class="diff">${a.option?.action === "replace" ? diffHtml(a.claim_quote || "", a.option.new_text || "") : esc(a.option?.label || "Your change")}</span>
+      <small>${safeUrl(a.post?.url) ? `<a href="${esc(a.post.url)}" target="_blank" rel="noopener noreferrer">${esc(a.post.title)}</a>` : esc(a.post?.title)}</small></li>`;
+  return `<div class="card live"><b>🎉 ${list.length} of your fixes ${list.length === 1 ? "is" : "are"} live on the blog</b>
+    <ul>${list.slice(0, 2).map(line).join("")}</ul>
+    ${list.length > 2 ? `<p class="small muted">and ${list.length - 2} more</p>` : ""}
+    <button class="btn ghost sm" data-act="live-seen">Nice!</button></div>`;
+}
+// Monthly readers of the posts these answers belong to, each post counted once.
+function monthlyReaders(answers) {
+  const per = new Map();
+  answers.forEach((a) => { const v = a.post?.views; if (v?.count) per.set(String(a.post.id ?? a.post.url), Math.round(v.count / Math.max(1, (v.days || 30) / 30))); });
+  return [...per.values()].reduce((n, v) => n + v, 0);
+}
+
+/* ---------------- the year in review ----------------
+   Offered from 26 December to the end of January, once there is something to show. */
+function yearDue() {
+  const d = new Date(), m = d.getMonth(), y = m === 11 && d.getDate() >= 26 ? d.getFullYear() : m === 0 ? d.getFullYear() - 1 : 0;
+  return y && Object.keys(S.days).some((k) => k.startsWith(`${y}-`) && S.days[k] > 0) ? String(y) : "";
+}
+function yearStats(y) {
+  const days = Object.entries(S.days).filter(([k, n]) => k.startsWith(`${y}-`) && n > 0);
+  const answers = Object.values(S.answers).filter((a) => a.answered_at && dayKey(new Date(a.answered_at)).startsWith(`${y}-`));
+  const best = [...days].sort((a, b) => b[1] - a[1])[0], per = new Map();
+  answers.forEach((a) => { const k = String(a.post?.id ?? a.post?.title); per.set(k, { title: a.post?.title || "", n: (per.get(k)?.n || 0) + 1 }); });
+  const top = [...per.values()].sort((a, b) => b.n - a.n)[0], live = answers.filter((a) => S.live[a.card_id]);
+  return { y, cards: Math.max(answers.length, days.reduce((n, [, c]) => n + c, 0)), played: days.length, posts: per.size, live: live.length,
+    typos: live.filter((a) => a.type === "typo").length, readers: monthlyReaders(live), top,
+    best: best && { n: best[1], day: new Date(best[0] + "T12:00:00").toLocaleDateString("en-US", { month: "long", day: "numeric" }) } };
+}
+function yearCard() {
+  const y = yearDue();
+  return !y || S.yearSeen === y ? "" : `<div class="card up"><b>🎆 Your ${y} on the blog</b><p class="small" style="margin:4px 0 12px">Pip has added up everything you fixed this year.</p>
+    <div class="row2" style="margin:0"><button class="btn sm" data-act="year">See my year</button><button class="btn ghost sm" data-act="year-later">Not now</button></div></div>`;
+}
+function yearView() {
+  const y = yearStats(S.yearSeen || yearDue() || String(new Date().getFullYear())), plural = (n, w) => `${num(n)} ${w}${n === 1 ? "" : "s"}`;
+  const row = (e, big, small) => `<div class="yrow"><span class="e" aria-hidden="true">${e}</span><div><b>${big}</b><small>${small}</small></div></div>`;
+  return `<div class="complete year">
+    ${pipG("cheer", 120)}
+    <h1>Your ${esc(y.y)}</h1>
+    <div class="muted">Here's what you did for the blog${S.settings.name ? `, ${esc(S.settings.name)}` : ""}.</div>
+    <div class="yrows">
+      ${row("🔎", plural(y.cards, "card") + " decided", `across ${plural(y.posts, "post")}, on ${plural(y.played, "day")}`)}
+      ${y.live ? row("📰", plural(y.live, "fix").replace("fixs", "fixes") + " live on the blog", y.typos ? `${plural(y.typos, "typo")} gone for good` : "Every one of them your call") : ""}
+      ${y.readers ? row("👀", `${num(y.readers)} readers a month`, "see posts you've fixed") : ""}
+      ${y.best ? row("🔥", `${esc(y.best.day)} was your biggest day`, `${plural(y.best.n, "card")} in one go`) : ""}
+      ${y.top?.n > 1 ? row("🛠️", esc(y.top.title), `your most-improved post, with ${plural(y.top.n, "decision")}`) : ""}
+      ${row("✈️", `${num(S.xp)} miles`, `Level ${level().n} · ${esc(level().name)}`)}
+    </div>
+    <div style="width:100%;margin-top:auto;display:grid;gap:12px"><button class="btn sun" data-act="share-year">📤 Share my year</button>
+      <button class="btn ghost" data-act="home">Back to journey</button></div></div>`;
+}
+function shareYear() {
+  const y = yearStats(S.yearSeen || yearDue());
+  const text = `My ${y.y} on the blog: ${num(y.cards)} cards decided across ${num(y.posts)} posts, ${num(y.live)} fixes live${y.readers ? `, on posts read by ${num(y.readers)} people a month` : ""}. 🌍`;
+  const copy = () => { try { navigator.clipboard.writeText(text).then(() => toast("Copied. Paste it anywhere."), () => toast("Couldn't copy it on this phone")); } catch (e) { toast("Couldn't copy it on this phone"); } };
+  if (typeof navigator.share === "function") navigator.share({ text }).catch((e) => { if (e?.name !== "AbortError") copy(); }); else copy();
+}
+
+/* ---------------- what's new ---------------- */
+function newsView() {
+  const before = new Set(Object.keys(S.badges)); checkBadges(); save();
+  const fresh = BADGES.filter((b) => S.badges[b.id] && !before.has(b.id));
+  if (fresh.length) S.newsBadges = fresh.map((b) => b.id);
+  const won = BADGES.filter((b) => (S.newsBadges || []).includes(b.id)), L = level(), promoted = L.n > 8;
+  const item = (e, title, body) => `<li><span class="e" aria-hidden="true">${e}</span><div><b>${title}</b><small>${body}</small></div></li>`;
+  return `<div class="complete news">
+    ${pipG("cheer", 120)}
+    <h1>What's new</h1>
+    ${promoted ? `<div class="card up" style="width:100%"><b>⭐ You've been promoted!</b><div>Legend used to be the top. There are seven new ranks above it, and your ${num(S.xp)} miles make you a <b>${esc(L.name)}</b> (level ${L.n}).</div></div>` : ""}
+    ${won.length ? `<div class="card" style="width:100%"><b>${won.length} new badge${won.length === 1 ? "" : "s"}, already earned</b><div>${won.map((b) => `${b.e} ${esc(b.name)}`).join(" · ")}</div></div>` : ""}
+    <ul class="newslist">
+      ${item("⚡", "Speed rounds", "Ten quick fixes, one tap each. Undo if your thumb slips.")}
+      ${item("🗓️", "Weeks in a row", "Missed a day? Play once in a week and the week still counts.")}
+      ${item("🎉", "See your fixes go live", "The home screen now shows exactly what changed on the blog.")}
+      ${item("🛂", "Stamps that stay", "Every post you've finished keeps its stamp in your Passport.")}
+      ${item("🔖", "Clear your research list", "Work through it a few cards at a time.")}
+      ${yearDue() ? item("🎆", `Your ${yearDue()} in review`, "Waiting for you on the home screen.") : ""}
+    </ul>
+    ${pushOffer() ? `<div class="card" style="width:100%"><b>🔔 Want to know when a fix goes live?</b><p class="small muted" style="margin:4px 0 12px">Pip can send a short note when your fixes go live or new cards arrive.</p><button class="btn teal" data-act="push-on">Turn on notifications</button></div>` : ""}
+    <div style="width:100%;margin-top:auto"><button class="btn" data-act="news-done">Let's go</button></div></div>`;
+}
+
+/* ---------------- notifications ----------------
+   The phone signs up with its own maker's notification service (Apple's or Google's) and saves the
+   sign-up in the private repo. A job in that repo sends the messages. Nothing here can send one, and
+   the whole feature stays hidden until that repo holds a public key (notify/public-key.txt). */
+const pushSupported = () => !DEMO && "serviceWorker" in navigator && "PushManager" in window && "Notification" in window;
+const isIos = () => /iPhone|iPad|iPod/.test(navigator.userAgent);
+const pushReady = () => !!S.pushKey && !!S.settings.token && !S.settings.reviewer;
+const pushOffer = () => pushReady() && pushSupported() && !S.push.on && Notification.permission !== "denied";
+const keyBytes = (k) => Uint8Array.from(atob(k.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+// The phone's notification service can take for ever to answer, and a sync must not wait for it.
+const within = (ms, p) => Promise.race([p, new Promise((_, no) => setTimeout(() => no(new Error("timed out")), ms))]);
+async function pushSubscribe() {
+  const reg = await navigator.serviceWorker.ready;
+  let sub = await reg.pushManager.getSubscription();
+  if (sub && S.push.key !== S.pushKey) { await sub.unsubscribe(); sub = null; }       // signed up with an older key
+  if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: keyBytes(S.pushKey) });
+  S.push.key = S.pushKey;
+  return sub;
+}
+async function putDevice(body) {
+  const path = `contents/notify/devices/${S.push.id}.json`;
+  const cur = await gh(`${path}?ref=${encodeURIComponent(S.settings.branch)}`);
+  const sha = (await found(cur)) ? (await cur.json()).sha : "";
+  const res = await gh(path, { method: "PUT", body: JSON.stringify({ message: `Blog Quest: notifications ${body.off ? "off" : "on"}`, content: b64(JSON.stringify(body, null, 1) + "\n"), branch: S.settings.branch, ...(sha ? { sha } : {}) }) });
+  if (!res.ok) throw await ghFail(res);
+}
+async function enablePush() {
+  if (!pushSupported() || !pushReady()) return;
+  let ok = false; try { ok = (await Notification.requestPermission()) === "granted"; } catch (e) {}
+  S.push = { ...S.push, asked: true }; save();
+  if (!ok) { toast("Notifications are off for Blog Quest. You can allow them in your phone's settings."); render(); return; }
+  S.push = { ...S.push, on: true, id: S.push.id || Math.random().toString(36).slice(2, 10), sent: "" }; save();
+  try { await syncPush(true); toast("Notifications are on 🔔"); }
+  catch (e) { toast("I'll finish turning them on at the next sync"); }
+  render();
+}
+async function disablePush() {
+  try { await within(5000, navigator.serviceWorker.ready.then((reg) => reg.pushManager.getSubscription()).then((sub) => sub?.unsubscribe())); } catch (e) {}
+  S.push = { ...S.push, on: false, off: true, sent: "" }; save();                       // "off" is sent now, or at the next sync if that fails
+  toast("Notifications are off"); render();
+  try { await syncPush(true); } catch (e) {}
+}
+// Part of every sync: pick up the public key, and keep the saved sign-up current (phones replace theirs now and then).
+// A notification problem never stops cards and answers from syncing.
+async function syncPush(strict) {
+  try {
+    if (!S.pushKey || Date.now() - (S.pushKeyAt || 0) > 24 * 3600 * 1000) {
+      const r = await gh(`contents/notify/public-key.txt?ref=${encodeURIComponent(S.settings.branch)}`, { headers: { Accept: "application/vnd.github.raw+json" } });
+      if (r.ok) { const k = (await r.text()).trim(); if (/^[\w-]{87}$/.test(k)) { S.pushKey = k; S.pushKeyAt = Date.now(); } }
+      else if (r.status === 404) S.pushKey = "";
+      save();
+    }
+    if (S.push.off && S.push.id) { await putDevice({ off: true }); S.push = { ...S.push, off: false }; save(); }
+    if (!S.push.on || !pushReady() || !pushSupported()) return;
+    if (Notification.permission !== "granted") { S.push = { ...S.push, on: false, off: true }; save(); return; }    // she switched them off in the phone's own settings
+    const doc = JSON.stringify((await within(10000, pushSubscribe())).toJSON());
+    if (doc === S.push.sent) return;
+    const { endpoint, keys } = JSON.parse(doc);
+    await putDevice({ endpoint, keys, saved: new Date().toISOString() });
+    S.push.sent = doc; save();
+  } catch (e) { if (strict) throw e; }
+}
+function pushPrompt() {
+  return !pushOffer() || S.push.asked ? "" : `<div class="card"><b>🔔 Want to know when a fix goes live?</b>
+    <p class="small muted" style="margin:4px 0 12px">Pip can send a short note when your fixes go live or new cards arrive.</p>
+    <div class="row2" style="margin:0"><button class="btn teal sm" data-act="push-on">Turn on</button><button class="btn ghost sm" data-act="push-later">Not now</button></div></div>`;
+}
+function pushCard() {
+  if (!pushReady()) return "";
+  const why = !pushSupported() ? (isIos() ? "On an iPhone, notifications only work when Blog Quest is opened from its home-screen icon, on iOS 16.4 or later." : "This browser can't show notifications.")
+    : Notification.permission === "denied" ? "Notifications are blocked for Blog Quest. Allow them in your phone's settings, then come back here." : "";
+  return `<div class="card"><b>🔔 Notifications</b>
+    <p class="small muted" style="margin:6px 0 10px">${why || "A short note when your fixes go live, new cards arrive, or the app has something new."}</p>
+    ${why ? "" : S.push.on ? `<button class="btn ghost" data-act="push-off">Turn off notifications</button>` : `<button class="btn teal" data-act="push-on">Turn on notifications</button>`}</div>`;
 }
 
 // The welcome walkthrough: shown on first open, and again from Settings.
@@ -969,13 +1205,59 @@ function startLesson(cards) {
   view = { name: "lesson" }; render();
 }
 
+function startSpeed() {
+  const cards = speedCards();
+  if (!cards.length) return;
+  lesson = { cards: cards.slice(0, speedSize(cards.length)), i: 0, selected: null, earned: 0, answered: 0, parked: 0, kept: 0, startLevel: level().n, startStreak: streakNow(), speed: true, quests: [] };
+  view = { name: "lesson" }; render();
+}
+let speedAt = 0;      // when the card on screen appeared: a double tap must not answer the next card too
+function speedView() {
+  const c = lesson.cards[lesson.i], o = speedOption(c), d = diffHtml(c.claim?.quote || "", o.new_text);
+  const ctx = c.claim?.context || "", q = c.claim?.quote || "", at = ctx ? fold1(ctx).indexOf(fold1(q)) : -1;
+  const line = at < 0 ? d : `${esc(ctx.slice(0, at))}${d}${esc(ctx.slice(at + q.length))}`;
+  speedAt = Date.now();
+  return `<div class="lesson-top">
+      <button class="iconbtn" data-act="quit" aria-label="Quit speed round">✕</button>
+      <div class="bar"><i style="width:${Math.round((lesson.i / lesson.cards.length) * 100)}%"></i></div>
+      <span class="pill">⚡ ${lesson.i + 1}/${lesson.cards.length}</span>
+    </div>
+    <div class="speed" id="cardbody">
+      <div><h1 class="chip ${esc(c.severity || "low")}" style="margin:0">${TYPE_ICON[c.type] || "🔍"} ${esc(c.headline || "Possible issue")}</h1></div>
+      <div class="posttitle">${esc(c.post?.title)}</div>
+      <blockquote class="claim diff big">${line}</blockquote>
+      <p class="small muted">${esc(c.summary)}</p>
+    </div>
+    <div class="lesson-actions speed-actions">
+      <button class="btn teal" data-act="speed-fix">✓ Fix it</button>
+      <div class="row2"><button class="btn ghost sm" data-act="speed-keep">Leave it as is</button><button class="btn ghost sm" data-act="speed-more">More choices</button></div>
+      <button class="linkbtn" data-act="undo" ${lesson.undo ? "" : "disabled"}>↩︎ Undo last</button>
+    </div>`;
+}
+function speedAnswer(fix) {
+  if (Date.now() - speedAt < 350) return;
+  const c = lesson.cards[lesson.i], o = speedOption(c);
+  lesson.note = ""; lesson.source = "";
+  const undo = { ...snapshot(c), kind: "answer", speed: true, kept: lesson.kept, quests: lesson.quests.length };
+  const before = S.days[today()] || 0;
+  undo.earned = recordAnswer(c, fix ? { kind: "apply_option", option: { id: o.id, label: o.label, action: o.action, new_text: o.new_text } } : { kind: "post_is_fine" }, {});
+  lesson.earned += undo.earned; lesson.answered++; if (!fix) lesson.kept++;
+  lesson.quests.push(...recordAnswer.quests);
+  chime("ok"); buzz(20);
+  if (before < S.settings.dailyGoal && before + 1 === S.settings.dailyGoal) toast("Daily goal reached! 🎯");
+  lesson.i++; lesson.undo = undo;
+  if (lesson.i >= lesson.cards.length) return finishLesson();
+  render();
+}
+
 function lessonView() {
+  if (lesson.speed && !lesson.full) return speedView();
   const c = lesson.cards[lesson.i];
   const pct = Math.round((lesson.i / lesson.cards.length) * 100);
   const sev = c.severity || "low";
   const sevText = { high: "Readers may act on this", medium: "Worth updating", low: "Minor" }[sev] || "";
   // An option can carry "valid_until": "YYYY-MM-DD" (e.g. "add a final-weekend note") and is hidden after that date.
-  const options = (c.options || []).filter((o) => !o.valid_until || o.valid_until >= today()).map((o, n) => ({ key: String.fromCharCode(65 + n), id: `opt:${o.id}`, label: o.label, sub: o.new_text && o.action !== "remove" ? `“${o.new_text}”` : o.action === "remove" ? "Removes it from the post" : "",
+  const options = liveOptions(c).map((o, n) => ({ key: String.fromCharCode(65 + n), id: `opt:${o.id}`, label: o.label, sub: o.new_text && o.action !== "remove" ? `“${o.new_text}”` : o.action === "remove" ? "Removes it from the post" : "",
     diff: o.action === "replace" && o.new_text && isQuickFix(c) ? diffHtml(c.claim?.quote || "", o.new_text) : "" }));
   const hasSources = (c.sources || []).length > 0;   // quick-fix cards (typos and the like) have none
   // Long cards are hard work on a phone: with three or more sources, show the first and fold the rest away.
@@ -1125,6 +1407,7 @@ function undoLast() {
   if (u.kind === "answer" && S.pending.length !== u.pendingLen + 1) { toast("Already uploaded — can't undo this one"); return; }
   if (u.kind === "answer") {
     S.pending.pop(); lesson.answered--;
+    if (u.speed) { lesson.i--; lesson.kept = u.kept; lesson.quests.length = u.quests; }
     if (u.prevAnswer) S.answers[u.cardId] = u.prevAnswer; else delete S.answers[u.cardId];
   }
   else if (u.fresh) lesson.parked--;
@@ -1142,7 +1425,7 @@ function undoLast() {
 
 function nextCard() {
   saveSheetNote();
-  lesson.i++; lesson.selected = null; lesson.allSources = false; lesson.note = ""; lesson.source = ""; lesson.sourceText = ""; lesson.undo = null; lesson.fineReason = "";
+  lesson.i++; lesson.selected = null; lesson.allSources = false; lesson.full = false; lesson.note = ""; lesson.source = ""; lesson.sourceText = ""; lesson.undo = null; lesson.fineReason = "";
   if (lesson.i >= lesson.cards.length) return finishLesson();
   render();
 }
@@ -1156,6 +1439,7 @@ function finishLesson() {
     return;
   }
   if (lesson.answered === lesson.cards.length) S.fullLessons = (S.fullLessons || 0) + 1;
+  if (lesson.speed) S.speedRounds = (S.speedRounds || 0) + 1;
   lesson.newBadges = checkBadges();
   packagePending();
   save();
@@ -1176,8 +1460,8 @@ function completeView() {
   const L = lesson;
   return `<div class="complete">
     ${pipG("cheer", 150)}
-    <h1>Lesson complete!</h1>
-    <div class="muted">${L.answered} checked${L.parked ? ` · ${L.parked} saved for research` : ""}</div>
+    <h1>${L.speed ? "Speed round complete!" : "Lesson complete!"}</h1>
+    <div class="muted">${L.answered} checked${L.kept ? ` · ${L.kept} left as is` : ""}${L.parked ? ` · ${L.parked} saved for research` : ""}</div>
     <div class="stats">
       <div class="stat a"><div class="t">Miles</div><div class="v">+${L.earned}</div></div>
       <div class="stat b"><div class="t">Streak</div><div class="v">🔥 ${streakNow()}</div></div>
@@ -1186,8 +1470,10 @@ function completeView() {
     ${level().n > L.startLevel ? `<div class="card up" style="width:100%"><b>⭐ Level up!</b><div>You're now a <b>${esc(level().name)}</b> (level ${level().n})${GEAR.filter(([n]) => n > L.startLevel && n <= level().n).map(([, g]) => `<br>Pip earned ${esc(g)}!`).join("")}</div></div>` : ""}
     ${STREAK_MILESTONES.includes(streakNow()) && streakNow() > L.startStreak ? `<div class="card up" style="width:100%"><b>🔥 ${streakNow()}-day streak!</b><div>${streakNow() >= 7 ? "That's a real habit now." : "You're on a roll."}</div></div>` : ""}
     ${(L.newBadges || []).length ? `<div class="card" style="width:100%"><b>New badge${L.newBadges.length > 1 ? "s" : ""}!</b><div>${L.newBadges.map((b) => `${b.e} ${esc(b.name)}`).join(" · ")}</div></div>` : ""}
+    ${(L.quests || []).map((q) => `<div class="card" style="width:100%">⭐ Quest complete: ${esc(q.text)} <b>+${q.miles}</b></div>`).join("")}
     <div class="sync-line">${syncLine()}</div>
     <div style="width:100%;margin-top:auto;display:grid;gap:12px">
+      ${L.speed && speedCards().length >= SPEED_MIN ? `<button class="btn sun" data-act="speed">⚡ Another round · ${speedSize(speedCards().length)}</button>` : ""}
       ${openCards().length ? `<button class="btn" data-act="start">Keep going · ${lessonSize(openCards().length)} more</button>` : ""}
       <button class="btn ghost" data-act="home">Back to journey</button>
     </div></div>`;
@@ -1211,6 +1497,7 @@ function laterView() {
   const canShare = !DEMO && typeof navigator.share === "function";
   return `${topbar()}<h1 class="title">🔖 Research list</h1>
     ${items.length ? `<p class="muted small">Things you want to look into before deciding. ${DEMO ? "In the real app this list is saved with your answers." : "The list is saved with your answers, so it's never lost."}</p>
+      ${items.length > 1 ? `<button class="btn teal" data-act="sort-research" style="margin-bottom:14px">Work through the list · ${lessonSize(items.length)} at a time</button>` : ""}
       ${items.map(({ c, note }) => {
         const src = (c.sources || []).find((s) => safeUrl(s.url));
         return `<div class="card research">
@@ -1249,12 +1536,11 @@ function answerRows() {
 }
 
 function passportView() {
-  const ps = posts();
-  const stamped = ps.filter((p) => p.done && p.done === p.cards.length);
+  const stamped = stampedPosts();
   const fixes = Object.values(S.answers).filter((a) => a.decision !== "post_is_fine").length;
   const L = level();
   // Monthly readers of the posts that now carry one of her fixes.
-  const reach = ps.filter((p) => p.cards.some((c) => S.live[c.id])).reduce((n, p) => n + Math.round((p.post?.views?.count || 0) / Math.max(1, (p.post?.views?.days || 30) / 30)), 0);
+  const reach = monthlyReaders(Object.values(S.answers).filter((a) => S.live[a.card_id]));
   return `${topbar()}<h1 class="title">🛂 Passport</h1>
     <div class="levelrow big"><b>Level ${L.n} · ${L.name}</b><div class="bar sm"><i style="width:${L.pct}%"></i></div>
       <small>${L.next ? `${L.next - S.xp} miles to ${L.nextName}` : "Top rank!"}</small></div>
@@ -1262,24 +1548,27 @@ function passportView() {
       ${GEAR.find(([n]) => n > L.n) ? `<br><span class="muted">Next: ${esc(GEAR.find(([n]) => n > L.n)[1])} at level ${GEAR.find(([n]) => n > L.n)[0]}</span>` : ""}</div></div>
     <div class="kpis">
       <div class="kpi"><div class="v">✈️ ${S.xp}</div><div class="l">Miles earned</div></div>
-      <div class="kpi"><div class="v">🔥 ${streakNow()}</div><div class="l">Day streak</div></div>
+      <div class="kpi"><div class="v">🔥 ${streakNow()}</div><div class="l">Day streak${weekStreak() >= 2 ? ` · ${weekStreak()} weeks in a row` : ""}</div></div>
       <div class="kpi"><div class="v">${resolvedCount()}</div><div class="l">Cards checked</div></div>
       <div class="kpi"><div class="v">${fixes}</div><div class="l">Fixes sent</div></div>
     </div>
     <div class="kpi" style="margin-top:10px"><div class="v">📰 ${Object.keys(S.live || {}).length}</div><div class="l">Fixes live on the blog</div></div>
     ${reach ? `<div class="kpi" style="margin-top:10px"><div class="v">👀 ${num(reach)}</div><div class="l">Readers a month on posts you've fixed</div></div>` : ""}
+    ${yearDue() ? `<button class="btn ghost" data-act="year" style="margin:12px 0 14px">🎆 Your ${yearDue()} in review</button>` : ""}
     <details class="card how"><summary><b>How miles and streaks work</b></summary>
       <ul class="small">
         <li><b>Miles:</b> ${XP.answer} for every card you decide. +${XP.high} if readers might act on it, +${XP.note} for adding a note, +${XP.source} for adding your own source, +${XP.opened} for opening a source first, and ${XP.later} for saving a card to your Research list.</li>
         <li><b>Levels:</b> miles add up to ranks, from ${LEVELS[0][1]} to ${LEVELS[LEVELS.length - 1][1]}.</li>
         <li><b>Streak 🔥:</b> decide at least one card a day. If there are no cards left, it's frozen ❄️ and can't break. When new cards arrive you have that day and the next to carry on.</li>
+        <li><b>Weeks in a row 🗓️:</b> decide at least one card in a week and the week counts, whichever day it is.</li>
+        <li><b>Speed rounds ⚡:</b> up to ${SPEED_SIZE} quick fixes, one tap each, with the same miles as in a lesson.</li>
         <li><b>Daily goal:</b> ${S.settings.dailyGoal} cards. Change it in Settings.</li>
         <li><b>Stamps and badges:</b> finish every card on a post for its stamp. Badges mark milestones.</li>
       </ul></details>
     <h2>Badges</h2>
     <div class="badges">${BADGES.map((b) => `<div class="badge ${S.badges[b.id] ? "" : "locked"}"><span class="e">${b.e}</span><b>${esc(b.name)}</b><small>${esc(b.how)}</small></div>`).join("")}</div>
     <h2>Stamps</h2>
-    ${stamped.length ? `<div class="stamps">${stamped.map((p) => `<div class="stamp">✔ ${esc(p.title)}</div>`).join("")}</div>`
+    ${stamped.length ? `<div class="stamps">${stamped.map((t) => `<div class="stamp">✔ ${esc(t)}</div>`).join("")}</div>`
       : `<p class="muted small">Finish every card on a post to earn its stamp.</p>`}
     <h2>Your answers</h2>
     ${resolvedCount() ? `<div class="answers">${answerRows()}</div><p class="muted small">You can change an answer until it has been applied to the blog.</p>`
@@ -1358,7 +1647,9 @@ function settingsView() {
         <button class="btn ghost" data-act="copy-help">📋 Copy details for help</button>
         <textarea id="help-text" hidden readonly aria-label="Details for help"></textarea></div>
     </div>
+    ${pushCard()}
     ${reminderCard()}
+    <button class="btn ghost" data-act="show-news" style="margin-bottom:14px">✨ What's new in ${APP_VERSION}</button>
     <button class="btn ghost" data-act="show-intro" style="margin-bottom:6px">❓ How Blog Quest works</button>
     <button class="linkbtn" data-act="reset" style="color:var(--coral-text)">Reset this phone's progress</button>`;
 }
@@ -1423,6 +1714,20 @@ function bind() {
 function act(a) {
   switch (a) {
     case "start": startLesson(mixLesson(openCards())); break;
+    case "speed": startSpeed(); break;
+    case "speed-fix": speedAnswer(true); break;
+    case "speed-keep": speedAnswer(false); break;
+    case "speed-more": lesson.full = true; lesson.undo = null; render(); break;
+    case "sort-research": startLesson(laterCards()); break;
+    case "live-seen": S.justLive = []; save(); render(); break;
+    case "show-news": view = { name: "news" }; render(); break;
+    case "news-done": S.seenNews = APP_VERSION; save(); view = { name: "home" }; render(); break;
+    case "year": S.yearSeen = yearDue() || S.yearSeen; save(); view = { name: "year" }; render(); if (S.yearSeen) confetti(); break;
+    case "year-later": S.yearSeen = yearDue(); save(); render(); break;
+    case "share-year": shareYear(); break;
+    case "push-on": enablePush(); break;
+    case "push-off": disablePush(); break;
+    case "push-later": S.push = { ...S.push, asked: true }; save(); render(); break;
     case "to-choices": {      // long cards: one tap takes her past the sources to the choices
       const calm = matchMedia("(prefers-reduced-motion: reduce)").matches;
       $("#choices")?.scrollIntoView({ behavior: calm ? "auto" : "smooth", block: "start" });
@@ -1496,6 +1801,7 @@ function act(a) {
     case "intro-done": {
       const n = $("#intro-name");
       if (n) S.settings.name = n.value.trim().slice(0, 30);
+      if (!S.seenIntro) S.seenNews = APP_VERSION;      // everything is new to someone who has just arrived
       S.seenIntro = true; save(); view = { name: "home" }; render(); break;
     }
     case "show-intro": view = { name: "intro", step: 0 }; render(); break;
@@ -1518,9 +1824,10 @@ function act(a) {
       askConfirm("Reset this phone?", DEMO ? "Clears this demo so you can start over." : "Clears miles, streak, badges and answered cards on this phone. Answers already uploaded stay in GitHub, and any still waiting will be sent.", "Reset", "Cancel").then((ok) => {
         if (!ok) return;
         packagePending();
-        const keep = { settings: S.settings, outbox: S.outbox, decks: S.decks };
+        const keep = { settings: S.settings, outbox: S.outbox, decks: S.decks }, keepPush = S.push;
         S = clone(DEFAULTS); Object.assign(S, keep);
-        S.restored = true; S.seenIntro = true;          // a reset is a reset: don't pull the old progress straight back
+        S.push = keepPush;
+        S.restored = true; S.seenIntro = true; S.seenNews = APP_VERSION;          // a reset is a reset: don't pull the old progress straight back
         if (DEMO) loadDemoDeck();
         save(); view = { name: "home" }; render(); sync({ quiet: true });
       });
@@ -1616,11 +1923,13 @@ if (!DEMO) { try { navigator.storage?.persist?.(); } catch (e) {} }
 packagePending();
 // A brand-new phone opens on the connect screen (that is what she was told to expect); the walkthrough follows once the key is in.
 if (!S.seenIntro && (S.settings.token || DEMO)) view = { name: "intro", step: 0 };
+else if (S.seenIntro && S.settings.token && S.seenNews !== APP_VERSION && !S.settings.reviewer) view = { name: "news" };
 else if (recapDue() && !S.settings.reviewer) view = { name: "recap" };
 render();
 // Home-screen shortcuts: …/#start goes straight into a lesson, …/#research opens the research list.
 if (view.name === "home" && !S.settings.reviewer && S.settings.token) {
   if (location.hash === "#start" && openCards().length) startLesson(mixLesson(openCards()));
+  else if (location.hash === "#speed" && speedCards().length) startSpeed();
   else if (location.hash === "#research") { view = { name: "later" }; render(); }
 }
 sync({ quiet: true });

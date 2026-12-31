@@ -1,7 +1,8 @@
 // Pip — a little globe explorer. Original artwork, drawn inline so it works offline.
 // mood: "happy" | "think" | "cheer" | "sleepy" | "wow"
-// gear: her level (1-8). Pip picks up kit along the way: a scarf, a backpack, a feather, a gold hat band, and stars.
-export const GEAR = [[2, "a scarf"], [3, "a backpack"], [5, "a feather for the hat"], [6, "a gold hat band"], [8, "a trail of stars"]];
+// gear: her level (1-15). Pip picks up kit along the way: a scarf, a backpack, a feather, a gold hat band, stars, and more.
+export const GEAR = [[2, "a scarf"], [3, "a backpack"], [5, "a feather for the hat"], [6, "a gold hat band"], [8, "a trail of stars"],
+  [9, "a camera"], [10, "sunglasses for the hat"], [12, "a little plane"], [14, "a gold medal"]];
 export function pip(mood = "happy", size = 120, gear = 1) {
   const pack = gear >= 3 ? `<rect x="7" y="50" width="24" height="38" rx="10" fill="#C98F4E" stroke="#7A5230" stroke-width="3"/>
     <rect x="12" y="62" width="12" height="10" rx="3" fill="#E8B76B" stroke="#7A5230" stroke-width="2"/>` : "";
@@ -12,6 +13,13 @@ export function pip(mood = "happy", size = 120, gear = 1) {
   const band = gear >= 6 ? "#FFC845" : "#FF6B5B";
   const star = (x, y, r) => `<path d="M${x} ${y - r} l${r * 0.3} ${r * 0.7} l${r * 0.7} ${r * 0.3} l-${r * 0.7} ${r * 0.3} l-${r * 0.3} ${r * 0.7} l-${r * 0.3} -${r * 0.7} l-${r * 0.7} -${r * 0.3} l${r * 0.7} -${r * 0.3}z" fill="#FFC845"/>`;
   const stars = gear >= 8 ? `<g class="pip-stars">${star(112, 30, 7)}${star(12, 26, 5)}${star(104, 108, 4)}</g>` : "";
+  const camera = gear >= 9 ? `<path d="M36 88 L47 97 M84 88 L73 97" stroke="#7A5230" stroke-width="2.5" stroke-linecap="round"/>
+    <rect x="46" y="91" width="28" height="18" rx="4.5" fill="#3B4663" stroke="#1E2A44" stroke-width="2"/><rect x="51" y="87.5" width="9" height="5" rx="1.5" fill="#1E2A44"/>
+    <circle cx="60" cy="100" r="6" fill="#DFF4FF" stroke="#1E2A44" stroke-width="2"/><circle cx="60" cy="100" r="2.6" fill="#2C7FB8"/><circle cx="70" cy="95" r="1.5" fill="#FFC845"/>` : "";
+  const shades = gear >= 10 ? `<path d="M43 21 h34" stroke="#1E2A44" stroke-width="2.5"/><rect x="42" y="18" width="15" height="10" rx="5" fill="#1E2A44"/><rect x="63" y="18" width="15" height="10" rx="5" fill="#1E2A44"/>
+    <path d="M46 21 l4 0 M67 21 l4 0" stroke="#fff" stroke-width="1.6" stroke-linecap="round" opacity=".7"/>` : "";
+  const plane = gear >= 12 ? `<g class="pip-plane"><path d="M3 50 q6 -9 13 -14" stroke="#9AA6BF" stroke-width="1.8" stroke-dasharray="2 4" fill="none"/><path d="M14 38 L31 27 L25 42 L21 38.5 Z" fill="#fff" stroke="#2C7FB8" stroke-width="2" stroke-linejoin="round"/></g>` : "";
+  const medal = gear >= 14 ? `<path d="M86 84 l5 11 l5 -11" fill="none" stroke="#FF6B5B" stroke-width="4"/><circle cx="91" cy="99" r="7" fill="#FFC845" stroke="#D9A22A" stroke-width="2"/>${star(91, 99, 4).replace("#FFC845", "#fff")}` : "";
   const eyes = {
     happy: `<ellipse cx="46" cy="58" rx="6" ry="7.5" fill="#1E2A44"/><ellipse cx="74" cy="58" rx="6" ry="7.5" fill="#1E2A44"/>
             <circle cx="48" cy="55.5" r="2.2" fill="#fff"/><circle cx="76" cy="55.5" r="2.2" fill="#fff"/>`,
@@ -55,11 +63,11 @@ export function pip(mood = "happy", size = 120, gear = 1) {
     <ellipse cx="38" cy="70" rx="6" ry="3.5" fill="#FF8A7A" opacity=".7"/>
     <ellipse cx="82" cy="70" rx="6" ry="3.5" fill="#FF8A7A" opacity=".7"/>
     <g class="pip-eyes">${eyes}</g>${mouth}
-    ${scarf}
+    ${scarf}${camera}${medal}
     <path d="M24 36 q36 -14 72 0 l-6 4 q-30 -10 -60 0z" fill="#C98F4E"/>
     <path d="M34 34 q4 -22 26 -22 q22 0 26 22 q-26 -8 -52 0z" fill="#E8B76B"/>
     <path d="M35 31 q25 -7 50 0" stroke="${band}" stroke-width="4" fill="none"/>
-    ${feather}${stars}
+    ${feather}${shades}${stars}${plane}
     ${zzz}
   </svg>`;
 }

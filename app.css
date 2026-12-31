@@ -342,3 +342,28 @@ h1.title { font-size: 20px; margin: 22px 0 10px; }
 
 /* while the answer panel is up, the card behind it can't be tapped (also for browsers without the inert attribute) */
 #cardbody[inert] { pointer-events: none; user-select: none; }
+
+/* speed round: one sentence, one tap */
+.speed { flex: 1; display: flex; flex-direction: column; justify-content: center; padding-bottom: 12px; }
+blockquote.claim.big { font-size: 20px; line-height: 1.45; padding: 18px 16px; margin-top: 6px; }
+.speed-actions { text-align: center; }
+.speed-actions .linkbtn[disabled] { visibility: hidden; }
+.weeks { display: block; margin-top: 8px; }
+.goal .weeks b { display: inline; color: var(--ink); }
+
+/* fixes that just went live, what's new, the year in review */
+.card.live ul { list-style: none; margin: 10px 0; padding: 0; display: grid; gap: 10px; font-weight: 700; overflow-wrap: anywhere; }
+.card.live small { display: block; font-weight: 500; color: var(--ink-2); }
+.card.live p { margin: 0 0 10px; }
+.newslist { list-style: none; margin: 6px 0 14px; padding: 0; width: 100%; text-align: left; display: grid; gap: 12px; }
+.newslist li, .yrow { display: flex; gap: 12px; align-items: flex-start; }
+.newslist .e, .yrow .e { font-size: 24px; line-height: 1.2; width: 32px; text-align: center; flex: none; }
+.newslist b, .newslist small, .yrow b, .yrow small { display: block; }
+.newslist small, .yrow small { color: var(--ink-2); font-size: 15px; }
+.complete.news, .complete.year { padding-top: 14px; }
+.complete.news .card { margin-top: 10px; margin-bottom: 4px; }
+.yrows { width: 100%; text-align: left; display: grid; gap: 14px; margin: 18px 0; }
+.yrow { background: var(--surface); border: 2px solid var(--line); border-radius: 16px; padding: 12px 14px; }
+.yrow > div { min-width: 0; overflow-wrap: anywhere; }
+.yrow b { font-size: 18px; }
+.gear svg { flex: none; }
