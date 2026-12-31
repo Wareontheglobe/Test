@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Blog Quest: set up notifications</title>
+  <!-- This page makes a secret, so it may not talk to anything at all. -->
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; base-uri 'none'; form-action 'none'">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex">
+  <link rel="icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="app.css">
+</head>
+<body>
+  <main id="app">
+    <h1 style="font-size:24px;margin:22px 0 6px">🔔 Set up notifications</h1>
+    <p class="muted">For whoever looks after Blog Quest. You do this once, on your own phone or computer. Nobody else needs this page.</p>
+    <div class="card"><b>1. Copy the sending key</b>
+      <p class="small muted" style="margin:6px 0 10px">It was made just now in this browser and hasn't been sent anywhere. Don't paste it into a chat or an email.</p>
+      <label class="sr-only" for="key">Sending key</label>
+      <input type="password" id="key" readonly autocomplete="off">
+      <button class="btn teal" id="copy" style="margin-top:12px">📋 Copy the key</button>
+      <p class="small" id="said" role="status" style="margin:10px 0 0"></p></div>
+    <div class="card"><b>2. Save it in the private repo</b>
+      <p class="small muted" style="margin:6px 0 10px">GitHub opens on "New secret". Name it <b>PUSH_KEY</b>, paste the key into the big box, and press Add secret.</p>
+      <a class="btn ghost" target="_blank" rel="noopener noreferrer" href="https://github.com/Wareontheglobe/blog-fixes/settings/secrets/actions/new">Open GitHub's secret page ↗</a></div>
+    <div class="card"><b>3. Switch it on</b>
+      <p class="small muted" style="margin:6px 0 10px">Press <b>Run workflow</b>, then the green button. After about a minute, the app starts offering notifications.</p>
+      <a class="btn ghost" target="_blank" rel="noopener noreferrer" href="https://github.com/Wareontheglobe/blog-fixes/actions/workflows/notify.yml">Open the sender ↗</a></div>
+    <p class="small muted">Reloading this page makes a different key. That's fine until you've saved one. If you replace a saved key later, each phone signs up again by itself the next time the app is opened, within a day.</p>
+  </main>
+  <script type="module" src="setup-notifications.js"></script>
+</body>
+</html>
